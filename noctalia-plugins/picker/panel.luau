@@ -274,9 +274,11 @@ local function customizeTab()
       options = MODES,
       selectedIndex = modeIndex,
       enabled = not busy,
-      onChange = function(value)
-        if value ~= current.mode then
-          run({ "set", "mode", value })
+      onChange = function(index, value)
+        local m = MODES[(tonumber(index) or -1) + 1]
+        local mode = (value ~= nil and value ~= "") and value or (m and m.value)
+        if mode ~= nil and mode ~= current.mode then
+          run({ "set", "mode", mode })
         end
       end,
     }),
@@ -317,10 +319,15 @@ render = function()
         key = "tabs",
         options = TABS,
         selectedIndex = tab - 1,
-        onChange = function(value)
-          for i, name in ipairs(TABS) do
-            if name == value then
-              tab = i
+        onChange = function(index, value)
+          local nextTab = (tonumber(index) or -1) + 1
+          if TABS[nextTab] ~= nil then
+            tab = nextTab
+          else
+            for i, name in ipairs(TABS) do
+              if name == value then
+                tab = i
+              end
             end
           end
           render()
