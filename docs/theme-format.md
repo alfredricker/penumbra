@@ -9,6 +9,7 @@ palettes/<id>.json    Noctalia palette files
 frames/<id>.toml      Umbriel window look
 widgets/<id>.toml     desktop widget layouts
 bars/<id>.toml        Noctalia bars and dock
+fonts/<id>.toml       the shell font
 walls/                wallpapers (any folder depth)
 ```
 
@@ -27,11 +28,9 @@ frame = "mac"
 wallpaper = "anime_a_building_with_boats"
 widgets = "corner"              # or "" for no desktop widgets
 bars = "menubar-dock"           # or "" for no bar
+font = "inter"                  # or leave out for the system font
 
 # Optional: any other Noctalia or Umbriel settings, merged last.
-[noctalia.shell]
-font_family = "Inter"
-
 [umbriel.layout]
 gap = 12
 ```
@@ -86,6 +85,20 @@ Noctalia `[bar]`, `[bar.<name>]` and `[dock]` settings. See
 <https://docs.noctalia.dev/noctalia/bar/> and `/noctalia/dock/`. Leave
 `dock.pinned` out: pinned apps belong to the person, and are set in Nix
 (`programs.noctalia.settings.dock.pinned`) or by pinning in the dock.
+
+## Fonts
+
+Noctalia settings merged after the bar, usually just the family. The font has
+to be installed on the machine (in Nix); a missing one falls back to sans-serif.
+
+```toml
+[penumbra]
+name = "Geist"
+description = "Clean and modern, a little tighter than Inter."
+
+[shell]
+font_family = "Geist"
+```
 
 ## Widgets
 

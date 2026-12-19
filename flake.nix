@@ -27,12 +27,12 @@
         default = pkgs.callPackage ./nix/package.nix { };
       });
 
-      # System side: Umbriel session, Noctalia greeter, Luciole, binary
-      # cache, fonts/icons themes may use, keyring unlock at login.
+      # System side: Umbriel session, Noctalia greeter, binary cache,
+      # keyring unlock at login.
       nixosModules.default = import ./nix/nixos.nix { inherit inputs; };
 
-      # User side: shared Umbriel/Noctalia base config, the penumbra engine,
-      # the themes checkout and the day/evening/night wallpaper timer.
+      # User side: the penumbra engine, Umbriel/Noctalia wired to load what it
+      # renders, the themes checkout and the day/evening/night wallpaper timer.
       homeModules.default = import ./nix/home.nix { inherit inputs; };
 
       checks = forEachSystem (pkgs: {

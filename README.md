@@ -1,28 +1,32 @@
 # penumbra
 
 A shared [Umbriel](https://github.com/noctalia-dev/umbriel) +
-[Noctalia](https://github.com/noctalia-dev/noctalia) desktop for two NixOS
-machines, with themes that switch at runtime instead of on rebuild.
+[Noctalia](https://github.com/noctalia-dev/noctalia) desktop engine
+for NixOS, with runtime theme switching.
 
-- **This flake** is the code: NixOS and home-manager modules, and the
-  `penumbra` engine. Changing it means updating the flake and rebuilding.
-- **A themes repo** (`brittfred-themes`) is data: themes, components and
-  wallpapers. Changes reach both machines with a `git push`.
+- **This flake** is the engine: NixOS and home-manager modules, and the
+  `penumbra` command. It holds no look or preferences of its own.
+- **A themes repo** (ours is
+  [brittfred-themes](https://github.com/alfredricker/brittfred-themes)) is
+  the look: themes, components and wallpapers, read at runtime, so changes
+  reach every machine with a `git push`. It can also be a flake with the
+  shared Nix side (keybinds, fonts, icon themes).
 
 ## What you get
 
 System (`nixosModules.default`, `programs.penumbra`):
 
-- Umbriel session, Noctalia greeter (follows the theme), Luciole file manager
+- Umbriel session, Noctalia greeter (follows the theme)
 - the noctalia.cachix.org binary cache
-- the fonts, icons and cursors themes may use
 - login keyring unlock, dconf, Qt theming hooks, upower and power profiles
+- Luciole's module (`programs.luciole.enable` to turn it on)
 
 User (`homeModules.default`, `programs.penumbra`):
 
-- shared Umbriel and Noctalia base settings (`nix/base.nix`), on top of
-  which each machine adds its own keybinds, rules and apps
-- the themes repo cloned to `~/.local/share/penumbra/themes`, pulled hourly
+- Umbriel and Noctalia set up to load what penumbra renders (`nix/base.nix`):
+  Noctalia autostart, the generated includes, app recoloring templates
+- the themes repo (`themes.url`) cloned to `~/.local/share/penumbra/themes`,
+  pulled hourly
 - the theme applied at login, and day/evening/night wallpapers swapped
   around sunrise and sunset
 
@@ -38,7 +42,13 @@ inputs.penumbra.nixosModules.default
 
 # home-manager modules
 inputs.penumbra.homeModules.default
-{ programs.penumbra = { enable = true; defaultTheme = "cupertino"; }; }
+{
+  programs.penumbra = {
+    enable = true;
+    themes.url = "https://github.com/you/your-themes.git";
+    defaultTheme = "cupertino";
+  };
+}
 ```
 
 Don't also import the umbriel or noctalia modules yourself: this flake does.
@@ -46,9 +56,9 @@ Don't also import the umbriel or noctalia modules yourself: this flake does.
 ## Commands
 
 ```
-penumbra list [themes|palettes|frames|wallpapers|widgets|bars] [--json]
+penumbra list [themes|palettes|frames|wallpapers|widgets|bars|fonts] [--json]
 penumbra apply <theme>              switch theme
-penumbra set <component> <id>       change one piece: palette, frame, wallpaper, widgets, bars, mode
+penumbra set <component> <id>       change one piece: palette, frame, wallpaper, widgets, bars, font, mode
 penumbra reset [component]          back to the theme's choices
 penumbra current [--json]           what is applied
 penumbra capture widgets <name>     save the widget layout you arranged (Mod+Shift+D)

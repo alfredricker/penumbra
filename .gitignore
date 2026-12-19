@@ -1,0 +1,5 @@
+__pycache__/
+result
+result-*
+nix/fetcher-cache-*.sqlite
+nix/fetcher-locks/

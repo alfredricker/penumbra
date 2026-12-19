@@ -57,12 +57,8 @@ in
       {
         programs.umbriel.enable = true;
 
-        # File manager, themed by Noctalia's luciole template. gvfs gives it
-        # trash and network locations.
-        programs.luciole.enable = true;
-        services.gvfs.enable = true;
-
-        # Prebuilt Umbriel / Noctalia / greeter / Luciole binaries.
+        # Prebuilt Umbriel / Noctalia / greeter / Luciole binaries. (Luciole's
+        # module is imported so programs.luciole.enable is there to turn on.)
         nix.settings.extra-substituters = [ "https://noctalia.cachix.org" ];
         nix.settings.extra-trusted-public-keys = [
           "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4="
@@ -84,25 +80,8 @@ in
         services.upower.enable = lib.mkDefault true;
         services.power-profiles-daemon.enable = lib.mkDefault true;
 
-        # Everything a theme may reference: fonts, icon and cursor themes, and
-        # adw-gtk3 (which Noctalia recolors for GTK apps). Themes only use
-        # what is installed here, so switching never needs a rebuild.
-        fonts.packages = with pkgs; [
-          inter
-          noto-fonts
-          noto-fonts-cjk-sans
-          noto-fonts-color-emoji
-          nerd-fonts.jetbrains-mono
-          nerd-fonts.symbols-only
-        ];
-        environment.systemPackages = with pkgs; [
-          adw-gtk3
-          adwaita-icon-theme
-          papirus-icon-theme
-          whitesur-icon-theme
-          bibata-cursors
-          wl-clipboard
-        ];
+        # Fonts, icon and cursor themes your themes reference are yours to
+        # install (fonts.packages / environment.systemPackages).
       }
 
       (lib.mkIf cfg.greeter.enable {

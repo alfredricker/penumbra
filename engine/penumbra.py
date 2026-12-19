@@ -8,6 +8,7 @@ A theme picks one of each component from the themes repo:
     wallpaper  an image in walls/, or a day/evening/night set (walls/<id>_<variant>.*)
     widgets    desktop widgets placed as fractions of the screen (widgets/<id>.toml)
     bars       Noctalia bars and dock (bars/<id>.toml)
+    font       the shell font (fonts/<id>.toml)
 
 penumbra renders the selection into two files that the Nix-managed configs load
 on top of their base settings, and both programs reload them live:
@@ -30,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -51,9 +53,9 @@ NOCTALIA_SETTINGS = Path(os.environ.get("NOCTALIA_STATE_HOME") or XDG_STATE) / "
 NOCTALIA_LOCATION = XDG_CACHE / "noctalia/location.json"
 UMBRIEL_OUT = XDG_CONFIG / "umbriel/penumbra.toml"
 
-COMPONENTS = ("palette", "frame", "wallpaper", "widgets", "bars")
+COMPONENTS = ("palette", "frame", "wallpaper", "widgets", "bars", "font")
 COMPONENT_DIRS = {"palette": "palettes", "frame": "frames", "wallpaper": "walls",
-                  "widgets": "widgets", "bars": "bars", "theme": "themes"}
+                  "widgets": "widgets", "bars": "bars", "font": "fonts", "theme": "themes"}
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".jxl", ".avif", ".gif", ".bmp", ".heic")
 VARIANTS = ("day", "evening", "night")
 # Which image each period shows, best first. Morning uses the evening image.
@@ -72,6 +74,7 @@ NOCTALIA_OWNED = {
     "bar": None,
     "dock": None,
     "desktop_widgets": None,
+    "shell": ("font_family",),
 }
 # ...except these, which belong to the person rather than the look.
 NOCTALIA_KEEP = {"dock": ("pinned",)}
@@ -79,7 +82,11 @@ NOCTALIA_KEEP = {"dock": ("pinned",)}
 REF_W, REF_H = 1920.0, 1080.0
 PALETTE_PREFIX = "penumbra-"
 PLURAL = {"palette": "palettes", "frame": "frames", "wallpaper": "wallpapers",
-          "widgets": "widgets", "bars": "bars", "theme": "themes"}
+          "widgets": "widgets", "bars": "bars", "font": "fonts", "theme": "themes"}
+# Noctalia's current widget placement format. Writing it (with the screen size
+# the layout was placed on) stops Noctalia migrating or remapping the widgets,
+# which it would save to settings.toml, where they'd win over every theme.
+WIDGET_SCHEMA = 2
 
 
 class PenumbraError(Exception):
@@ -409,15 +416,19 @@ def render_widgets(cfg: Config, cid: str | None) -> dict:
                "cx": round(float(wd.get("x", 0.5)) * w, 1),
                "cy": round(float(wd.get("y", 0.5)) * h, 1),
                "box_width": round(float(wd.get("width", 300)) * s, 1),
-               "box_height": round(float(wd.get("height", 200)) * s, 1)}
+               "box_height": round(float(wd.get("height", 200)) * s, 1),
+               "placement_width": w,
+               "placement_height": h,
+               "rotation": float(wd.get("rotation", 0.0))}
         if name:
             out["output"] = name
         for k, v in wd.items():  # pass through anything else Noctalia knows
-            if k not in ("id", "type", "x", "y", "width", "height"):
+            if k not in ("id", "type", "x", "y", "width", "height", "rotation"):
                 out[k] = v
         order.append(wid)
         table[wid] = out
-    return {"desktop_widgets": {"enabled": True, "widget_order": order, "widget": table}}
+    return {"desktop_widgets": {"enabled": True, "schema_version": WIDGET_SCHEMA,
+                                "widget_order": order, "widget": table}}
 
 
 def render_frame(cfg: Config, cid: str | None, extra: dict) -> dict:
@@ -449,6 +460,9 @@ def render(cfg: Config, sel: dict, period: str) -> tuple[dict, dict, str | None]
     else:  # no bar at all (Noctalia would otherwise show its default one)
         noct = deep_merge(noct, {"bar": {"order": []}})
     noct = deep_merge(noct, render_widgets(cfg, sel["widgets"]))
+    if sel["font"]:
+        font, _ = load_component(cfg, "font", sel["font"])
+        noct = deep_merge(noct, font)
     wall = resolve_wallpaper(cfg, sel["wallpaper"], period) if sel["wallpaper"] else None
     if wall:
         noct = deep_merge(noct, {"wallpaper": {"default": {"path": wall}}})
@@ -474,11 +488,12 @@ def validate_rendered(noct: dict, umb: dict) -> list[str]:
     return errors
 
 
-def clean_noctalia_settings(keep_wallpaper: bool = False) -> None:
-    """Drop settings-GUI overrides of theme-owned keys so the theme shows through."""
+def clean_noctalia_settings(keep_wallpaper: bool = False) -> bool:
+    """Drop settings-GUI overrides of theme-owned keys so the theme shows through.
+    Returns True if settings.toml was changed."""
     data = read_toml(NOCTALIA_SETTINGS)
     if not data:
-        return
+        return False
     changed = False
     for table, keys in NOCTALIA_OWNED.items():
         if table not in data:
@@ -505,6 +520,7 @@ def clean_noctalia_settings(keep_wallpaper: bool = False) -> None:
         changed = True
     if changed:
         write_atomic(NOCTALIA_SETTINGS, tomli_w.dumps(data))
+    return changed
 
 
 def set_wallpaper_live(path: str) -> None:
@@ -523,6 +539,12 @@ def apply_selection(cfg: Config, state: dict, *, check: bool = True) -> dict:
     clean_noctalia_settings()
     write_atomic(NOCTALIA_OUT, header("noctalia") + tomli_w.dumps(noct))
     write_atomic(UMBRIEL_OUT, header("umbriel") + tomli_w.dumps(umb))
+    if os.environ.get("WAYLAND_DISPLAY"):
+        # A running Noctalia can save its old in-memory state back over the
+        # cleanup while it reloads; clean again once it has settled.
+        time.sleep(1.0)
+        if clean_noctalia_settings(keep_wallpaper=True):
+            run(["noctalia", "msg", "config-reload"], timeout=5)
     if wall:
         set_wallpaper_live(wall)
     state["last_wallpaper"] = wall or ""
@@ -637,7 +659,7 @@ def cmd_update(cfg: Config, args) -> None:
 
 def cmd_list(cfg: Config, args) -> None:
     kind = {"themes": "theme", "palettes": "palette", "frames": "frame",
-            "wallpapers": "wallpaper"}.get(args.kind, args.kind)
+            "wallpapers": "wallpaper", "fonts": "font"}.get(args.kind, args.kind)
     if kind == "theme":
         ids = list_ids(cfg, "theme")
     else:
@@ -705,7 +727,7 @@ def cmd_validate(cfg: Config, args) -> None:
                 problems.append(f"theme {t}: {e}")
         except PenumbraError as e:
             problems.append(f"theme {t}: {e}")
-    for c in ("frame", "bars", "widgets"):
+    for c in ("frame", "bars", "widgets", "font"):
         for i in list_ids(cfg, c):
             try:
                 load_component(cfg, c, i)
@@ -742,7 +764,8 @@ def cmd_capture(cfg: Config, args) -> None:
                    "x": round(wd.get("cx", w / 2) / w, 4), "y": round(wd.get("cy", h / 2) / h, 4),
                    "width": round(wd.get("box_width", 300) / s), "height": round(wd.get("box_height", 200) / s)}
             for k, v in wd.items():
-                if k not in ("type", "cx", "cy", "box_width", "box_height", "output"):
+                if k not in ("type", "cx", "cy", "box_width", "box_height", "output",
+                             "placement_width", "placement_height"):
                     out[k] = v
             widgets.append(out)
         path = base / "widgets" / f"{args.name}.toml"
@@ -791,7 +814,7 @@ def main(argv: list[str] | None = None) -> None:
 
     ls = sub.add_parser("list", help="list themes or components")
     ls.add_argument("kind", nargs="?", default="themes",
-                    choices=("themes", "palettes", "frames", "wallpapers", "widgets", "bars"))
+                    choices=("themes", "palettes", "frames", "wallpapers", "widgets", "bars", "fonts"))
     ls.add_argument("--json", action="store_true")
 
     c = sub.add_parser("current", help="show what is applied")

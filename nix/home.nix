@@ -11,7 +11,7 @@ let
   exe = lib.getExe cfg.package;
 
   engineConfig = toml.generate "penumbra-config.toml" (
-    {
+    lib.filterAttrs (_: v: v != null) {
       themes_dir = cfg.themes.path;
       local_dir = "${config.xdg.dataHome}/penumbra/local";
       repo_url = cfg.themes.url;
@@ -58,15 +58,17 @@ in
     };
 
     defaultTheme = lib.mkOption {
-      type = lib.types.str;
-      default = "noctalia";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "noctalia";
       description = "Theme used until one is picked, and when the picked one disappears from the repo.";
     };
 
     themes = {
       url = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
-        default = "https://github.com/alfredricker/brittfred-themes.git";
+        default = null;
+        example = "https://github.com/alfredricker/brittfred-themes.git";
         description = "Git repository with themes, components and wallpapers. Cloned at first login.";
       };
       path = lib.mkOption {
@@ -140,12 +142,6 @@ in
         default = null;
         description = "Used when Noctalia has no location yet. Without either, sunrise is taken as 6:30 and sunset as 19:00.";
       };
-    };
-
-    terminal = lib.mkOption {
-      type = lib.types.str;
-      default = "ghostty";
-      description = "Command for Mod+Return.";
     };
 
     extraTemplates = lib.mkOption {
