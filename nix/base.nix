@@ -56,7 +56,18 @@ in
 
         wallpaper = {
           enabled = true;
-          directory = lib.mkDefault "${cfg.themes.path}/walls";
+          # The first source's wallpapers (by priority); themes still pick
+          # images from every source.
+          directory = lib.mkDefault (
+            let
+              first = lib.head (
+                lib.sort (a: b: if a.priority == b.priority then a.name < b.name else a.priority < b.priority) (
+                  lib.attrValues cfg.sources
+                )
+              );
+            in
+            if cfg.sources == { } then "${config.xdg.dataHome}/penumbra/local/walls" else "${toString first.path}/walls"
+          );
         };
       };
     };

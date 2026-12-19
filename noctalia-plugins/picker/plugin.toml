@@ -1,0 +1,25 @@
+id = "penumbra/picker"
+name = "Penumbra"
+version = "0.1.0"
+plugin_api = 60
+author = "penumbra"
+license = "MIT"
+icon = "palette"
+description = "Theme picker for penumbra: switch themes or change one piece of the current one."
+tags = ["theme", "appearance"]
+
+# Bar button. penumbra adds it to the first bar of every theme (bar_button).
+[[widget]]
+id = "button"
+entry = "widget.luau"
+
+[[panel]]
+id = "panel"
+entry = "panel.luau"
+width = 600
+height = "content"
+max_height = 780
+placement = "attached"
+position = "auto"
+open_near_click = true
+dismiss_on_outside_click = true

@@ -16,6 +16,14 @@ on top of their base settings, and both programs reload them live:
     ~/.config/noctalia/penumbra.toml   (sorts after config.toml, so it wins)
     ~/.config/umbriel/penumbra.toml    (an optional include of config.toml)
 
+Components and themes can also style apps that Noctalia's templates only
+recolor:
+
+    [luciole]  -> ~/.config/luciole/config.toml, with the Nix-set
+                  ~/.config/penumbra/luciole.toml merged on top
+    [gtk]      -> the GNOME interface settings GTK apps and Luciole read
+                  (font_family: the UI font, keeping the size already set)
+
 See docs/theme-format.md for the file formats.
 """
 
@@ -52,6 +60,15 @@ NOCTALIA_PALETTES = NOCTALIA_DIR / "palettes"
 NOCTALIA_SETTINGS = Path(os.environ.get("NOCTALIA_STATE_HOME") or XDG_STATE) / "noctalia/settings.toml"
 NOCTALIA_LOCATION = XDG_CACHE / "noctalia/location.json"
 UMBRIEL_OUT = XDG_CONFIG / "umbriel/penumbra.toml"
+LUCIOLE_OUT = XDG_CONFIG / "luciole/config.toml"
+LUCIOLE_USER = XDG_CONFIG / "penumbra/luciole.toml"  # written by the Nix module
+GTK_SCHEMA_PATH = "/org/gnome/desktop/interface/"
+# App tables a component or theme may carry, applied outside Noctalia/Umbriel.
+APP_TABLES = ("luciole", "gtk")
+GTK_KEYS = ("font_family",)
+# The theme picker's bar button (Noctalia plugin shipped with penumbra).
+PICKER_PLUGIN = "penumbra/picker"
+PICKER_WIDGET = PICKER_PLUGIN + ":button"
 
 COMPONENTS = ("palette", "frame", "wallpaper", "widgets", "bars", "font")
 COMPONENT_DIRS = {"palette": "palettes", "frame": "frames", "wallpaper": "walls",
@@ -81,6 +98,9 @@ NOCTALIA_KEEP = {"dock": ("pinned",)}
 # Widget sizes in theme files are logical pixels on this reference screen.
 REF_W, REF_H = 1920.0, 1080.0
 PALETTE_PREFIX = "penumbra-"
+# Noctalia's built-in palettes (src/cli/schema_msg.h kBuiltinPaletteNames).
+BUILTIN_PALETTES = ("Ayu", "Catppuccin", "Dracula", "Eldritch", "Gruvbox", "Kanagawa",
+                    "Noctalia", "Nord", "Rosé Pine", "Tokyo-Night")
 PLURAL = {"palette": "palettes", "frame": "frames", "wallpaper": "wallpapers",
           "widgets": "widgets", "bars": "bars", "font": "fonts", "theme": "themes"}
 # Noctalia's current widget placement format. Writing it (with the screen size
@@ -150,16 +170,46 @@ def header(kind: str) -> str:
 
 # ---------------------------------------------------------------- config / state
 
+# Names that already mean something before a colon in a component id.
+RESERVED_SOURCES = {"builtin", "community", "wallpaper", "color"}
+
+
+class Source:
+    """A directory of themes and components: a git checkout penumbra keeps
+    updated (url set), a read-only Nix store path, or a plain folder."""
+
+    def __init__(self, name: str, path: Path, url: str | None = None, auto_update: bool = True):
+        self.name, self.path, self.url, self.auto_update = name, path, url, auto_update
+
+    @property
+    def writable(self) -> bool:
+        return not str(self.path).startswith("/nix/store/")
+
+    def manifest(self) -> dict:
+        return read_toml(self.path / "penumbra.toml")
+
+
 class Config:
     def __init__(self, data: dict):
-        self.themes_dir = Path(os.path.expanduser(
-            data.get("themes_dir") or XDG_DATA / "penumbra/themes"))
-        self.local_dir = Path(os.path.expanduser(
-            data.get("local_dir") or XDG_DATA / "penumbra/local"))
-        self.repo_url: str | None = data.get("repo_url")
-        self.auto_update: bool = data.get("auto_update", True)
-        self.capture_to_repo: bool = data.get("capture_to_repo", False)
+        local = Path(os.path.expanduser(data.get("local_dir") or XDG_DATA / "penumbra/local"))
+        self.sources: list[Source] = [Source("local", local, auto_update=False)]
+        entries = data.get("source")
+        if entries is None and (data.get("themes_dir") or data.get("repo_url")):
+            # Older single-repo config.
+            entries = [{"name": "themes", "path": data.get("themes_dir") or str(XDG_DATA / "penumbra/themes"),
+                        "url": data.get("repo_url"), "auto_update": data.get("auto_update", True)}]
+        for e in entries or []:
+            name = e["name"]
+            if name in RESERVED_SOURCES or name == "local" or ":" in name or not name:
+                raise PenumbraError(f"source name '{name}' is reserved or invalid")
+            path = Path(os.path.expanduser(e.get("path") or XDG_DATA / "penumbra/sources" / name))
+            self.sources.append(Source(name, path, e.get("url"), e.get("auto_update", True)))
+        self.capture_to: str = data.get("capture_to") or (
+            self.sources[1].name if data.get("capture_to_repo") and len(self.sources) > 1 else "local")
+        # The source of the theme being rendered; its components win plain-id lookups.
+        self.prefer: str | None = None
         self.default_theme: str | None = data.get("default_theme")
+        self.bar_button: bool = data.get("bar_button", False)
         effects = data.get("umbriel_effects")
         self.umbriel_effects = Path(effects) if effects else None
         mon = data.get("monitor", {})
@@ -171,10 +221,25 @@ class Config:
         self.fallback_lat = sun.get("fallback_latitude")
         self.fallback_lon = sun.get("fallback_longitude")
 
-    @property
-    def search_dirs(self) -> list[Path]:
-        """Local captures shadow repo components with the same id."""
-        return [self.local_dir, self.themes_dir]
+    def source(self, name: str) -> Source:
+        for src in self.sources:
+            if src.name == name:
+                return src
+        raise PenumbraError(f"no source named '{name}' (have: {', '.join(s.name for s in self.sources)})")
+
+    def ordered(self) -> list[Source]:
+        """Lookup order: local captures, then the current theme's source, then the rest."""
+        rest = [s for s in self.sources[1:] if s.name != self.prefer]
+        pref = [s for s in self.sources[1:] if s.name == self.prefer]
+        return [self.sources[0], *pref, *rest]
+
+
+def split_ref(cfg: Config, ref: str) -> tuple[Source | None, str]:
+    """'brittfred:glass' -> (that source, 'glass'); a plain id -> (None, id)."""
+    head, sep, tail = ref.partition(":")
+    if sep and head not in RESERVED_SOURCES and any(s.name == head for s in cfg.sources):
+        return cfg.source(head), tail
+    return None, ref
 
 
 def load_config() -> Config:
@@ -191,24 +256,44 @@ def save_state(state: dict) -> None:
 
 # ---------------------------------------------------------------- component lookup
 
-def component_path(cfg: Config, kind: str, cid: str, ext: str) -> Path | None:
-    for base in cfg.search_dirs:
-        p = base / COMPONENT_DIRS[kind] / f"{cid}{ext}"
+def find_component(cfg: Config, kind: str, ref: str, ext: str) -> tuple[Source, Path] | None:
+    src, cid = split_ref(cfg, ref)
+    for s in ([src] if src else cfg.ordered()):
+        p = s.path / COMPONENT_DIRS[kind] / f"{cid}{ext}"
         if p.is_file():
-            return p
+            return s, p
     return None
 
 
-def list_ids(cfg: Config, kind: str) -> list[str]:
+def component_path(cfg: Config, kind: str, ref: str, ext: str) -> Path | None:
+    found = find_component(cfg, kind, ref, ext)
+    return found[1] if found else None
+
+
+def list_entries(cfg: Config, kind: str) -> list[dict]:
+    """Every component of a kind across sources: {id, source, shadowed}. `id` is
+    what to pass to apply/set: the plain id for the one a plain lookup finds,
+    'source:id' for copies shadowed by an earlier source."""
     if kind == "wallpaper":
-        return sorted(wallpaper_sets(cfg))
-    ext = ".json" if kind == "palette" else ".toml"
-    ids: set[str] = set()
-    for base in cfg.search_dirs:
-        d = base / COMPONENT_DIRS[kind]
-        if d.is_dir():
-            ids.update(p.stem for p in d.glob(f"*{ext}"))
-    return sorted(ids)
+        per_source = {s.name: set(wallpaper_sets(cfg, only=s)) for s in cfg.sources}
+    else:
+        ext = ".json" if kind == "palette" else ".toml"
+        per_source = {}
+        for s in cfg.sources:
+            d = s.path / COMPONENT_DIRS[kind]
+            per_source[s.name] = {p.stem for p in d.glob(f"*{ext}")} if d.is_dir() else set()
+    out, seen = [], set()
+    for s in cfg.ordered():
+        for cid in sorted(per_source[s.name]):
+            shadowed = cid in seen
+            seen.add(cid)
+            out.append({"id": f"{s.name}:{cid}" if shadowed else cid, "source": s.name,
+                        "shadowed": shadowed})
+    return sorted(out, key=lambda e: (e["id"].partition(":")[2] or e["id"], e["shadowed"]))
+
+
+def list_ids(cfg: Config, kind: str) -> list[str]:
+    return [e["id"] for e in list_entries(cfg, kind)]
 
 
 def load_component(cfg: Config, kind: str, cid: str) -> tuple[dict, Path]:
@@ -235,10 +320,17 @@ def component_meta(cfg: Config, kind: str, cid: str) -> dict:
 
 # ---------------------------------------------------------------- wallpapers
 
-def wallpaper_sets(cfg: Config) -> dict[str, dict[str, Path]]:
-    """Map wallpaper id -> {variant: path}; a plain image has the single variant 'static'."""
+def wallpaper_sets(cfg: Config, only: Source | None = None) -> dict[str, dict[str, Path]]:
+    """Map wallpaper id -> {variant: path}; a plain image has the single variant 'static'.
+    Earlier sources win a plain id; every set is also reachable as 'source:id'."""
     sets: dict[str, dict[str, Path]] = {}
-    for base in reversed(cfg.search_dirs):  # local overrides repo
+    if only is None:
+        for s in reversed(cfg.ordered()):
+            for k, v in wallpaper_sets(cfg, only=s).items():
+                sets[k] = v
+                sets[f"{s.name}:{k}"] = v
+        return sets
+    for base in [only.path]:
         walls = base / "walls"
         if not walls.is_dir():
             continue
@@ -335,12 +427,16 @@ def selection(cfg: Config, state: dict) -> dict:
     theme_id = state.get("theme") or cfg.default_theme
     if not theme_id:
         raise PenumbraError("no theme applied and no default_theme configured")
-    path = component_path(cfg, "theme", theme_id, ".toml")
-    if path is None:
-        raise PenumbraError(f"no theme named '{theme_id}' (looked in themes/)")
+    cfg.prefer = None
+    found = find_component(cfg, "theme", theme_id, ".toml")
+    if found is None:
+        raise PenumbraError(f"no theme named '{theme_id}' (looked in themes/ of every source)")
+    src, path = found
+    cfg.prefer = src.name  # the theme's own components win plain-id lookups
     theme = read_toml(path)
-    sel = {"theme": theme_id, "mode": theme.get("mode", "dark"),
-           "noctalia": theme.get("noctalia", {}), "umbriel": theme.get("umbriel", {})}
+    sel = {"theme": theme_id, "source": src.name, "mode": theme.get("mode", "dark"),
+           "noctalia": theme.get("noctalia", {}), "umbriel": theme.get("umbriel", {}),
+           **{t: theme.get(t, {}) for t in APP_TABLES}}
     for c in COMPONENTS:
         sel[c] = state.get("overrides", {}).get(c, theme.get(c))
     if "mode" in state.get("overrides", {}):
@@ -368,8 +464,9 @@ def render_palette(cfg: Config, spec: str | None) -> dict:
         json.loads(path.read_text())
     except json.JSONDecodeError as e:
         raise PenumbraError(f"{path}: {e}") from e
-    write_atomic(NOCTALIA_PALETTES / f"{PALETTE_PREFIX}{spec}.json", path.read_text())
-    return {"source": "custom", "custom_palette": f"{PALETTE_PREFIX}{spec}"}
+    name = PALETTE_PREFIX + spec.replace(":", "-")
+    write_atomic(NOCTALIA_PALETTES / f"{name}.json", path.read_text())
+    return {"source": "custom", "custom_palette": name}
 
 
 def umbriel_outputs() -> list[dict]:
@@ -431,10 +528,33 @@ def render_widgets(cfg: Config, cid: str | None) -> dict:
                                 "widget_order": order, "widget": table}}
 
 
-def render_frame(cfg: Config, cid: str | None, extra: dict) -> dict:
+def take_apps(data: dict, apps: dict) -> dict:
+    """Move a component's app tables ([luciole], [gtk]) into apps; return the rest."""
+    for t in APP_TABLES:
+        if t in data:
+            apps[t] = deep_merge(apps.get(t, {}), data.pop(t))
+    return data
+
+
+def add_bar_button(noct: dict) -> None:
+    """Put the picker button on the first bar, unless the bars file placed it."""
+    bars = noct.get("bar", {})
+    order = bars.get("order", [])
+    sections = ("start", "center", "end")
+    if not order or any(PICKER_WIDGET in bars.get(b, {}).get(sec, []) for b in order for sec in sections):
+        return
+    bar = bars.setdefault(order[0], {})
+    end = list(bar.get("end", []))
+    at = end.index("control-center") if "control-center" in end else 0
+    end.insert(at, PICKER_WIDGET)
+    bar["end"] = end
+
+
+def render_frame(cfg: Config, cid: str | None, extra: dict, apps: dict) -> dict:
     data: dict = {}
     if cid:
         data, path = load_component(cfg, "frame", cid)
+        take_apps(data, apps)
         inc = data.get("include", {})
         for section in (inc, inc.get("optional", {})):
             if isinstance(section, dict) and "files" in section:
@@ -451,29 +571,42 @@ def resolve_include(cfg: Config, f: str, base: Path) -> str:
     return str(p if p.is_absolute() else (base / p).resolve())
 
 
-def render(cfg: Config, sel: dict, period: str) -> tuple[dict, dict, str | None]:
-    """Build (noctalia, umbriel, wallpaper path) for a selection."""
+def render(cfg: Config, sel: dict, period: str) -> tuple[dict, dict, str | None, dict]:
+    """Build (noctalia, umbriel, wallpaper path, app tables) for a selection.
+    App tables layer frame < font < bars < theme, then the user's Nix settings."""
+    apps: dict = {t: {} for t in APP_TABLES}
+    umb = render_frame(cfg, sel["frame"], sel["umbriel"], apps)
     noct: dict = {"theme": {"mode": sel["mode"], **render_palette(cfg, sel["palette"])}}
-    if sel["bars"]:
-        bars, _ = load_component(cfg, "bars", sel["bars"])
-        noct = deep_merge(noct, bars)
-    else:  # no bar at all (Noctalia would otherwise show its default one)
-        noct = deep_merge(noct, {"bar": {"order": []}})
-    noct = deep_merge(noct, render_widgets(cfg, sel["widgets"]))
+    font: dict = {}
     if sel["font"]:
         font, _ = load_component(cfg, "font", sel["font"])
-        noct = deep_merge(noct, font)
+        take_apps(font, apps)
+    if sel["bars"]:
+        bars, _ = load_component(cfg, "bars", sel["bars"])
+        noct = deep_merge(noct, take_apps(bars, apps))
+    else:  # no bar at all (Noctalia would otherwise show its default one)
+        noct = deep_merge(noct, {"bar": {"order": []}})
+    if cfg.bar_button:
+        add_bar_button(noct)
+    noct = deep_merge(noct, render_widgets(cfg, sel["widgets"]))
+    noct = deep_merge(noct, font)
     wall = resolve_wallpaper(cfg, sel["wallpaper"], period) if sel["wallpaper"] else None
     if wall:
         noct = deep_merge(noct, {"wallpaper": {"default": {"path": wall}}})
     noct = deep_merge(noct, sel["noctalia"])
-    umb = render_frame(cfg, sel["frame"], sel["umbriel"])
-    return noct, umb, wall
+    for t in APP_TABLES:
+        apps[t] = deep_merge(apps[t], sel.get(t, {}))
+    apps["luciole"] = deep_merge(apps["luciole"], read_toml(LUCIOLE_USER))
+    return noct, umb, wall, apps
 
 
-def validate_rendered(noct: dict, umb: dict) -> list[str]:
+def validate_rendered(noct: dict, umb: dict, apps: dict | None = None) -> list[str]:
     """Check generated files with the real programs, when they are installed."""
     errors = []
+    apps = apps or {}
+    for k, v in apps.get("gtk", {}).items():
+        if k not in GTK_KEYS or not isinstance(v, str) or not v.strip():
+            errors.append(f"gtk: unknown key or non-text value '{k}' (known: {', '.join(GTK_KEYS)})")
     with tempfile.TemporaryDirectory() as tmp:
         n = Path(tmp) / "noctalia.toml"
         n.write_text(tomli_w.dumps(noct))
@@ -485,7 +618,44 @@ def validate_rendered(noct: dict, umb: dict) -> list[str]:
         r = run(["umbriel", "config", "validate", "-c", str(u)], timeout=20)
         if r is not None and r.returncode != 0:
             errors.append("umbriel:\n" + (r.stdout + r.stderr).strip())
+        if apps.get("luciole"):
+            lu = Path(tmp) / "luciole.toml"
+            lu.write_text(tomli_w.dumps(luciole_config(apps["luciole"])))
+            r = run(["luciole", "config", "validate", str(lu)], timeout=20)
+            if r is not None and r.returncode != 0:
+                errors.append("luciole:\n" + (r.stdout + r.stderr).strip())
     return errors
+
+
+def luciole_config(data: dict) -> dict:
+    return {"schema_version": 1, **{k: v for k, v in data.items() if k != "schema_version"}}
+
+
+def apply_luciole(data: dict) -> None:
+    """Write Luciole's base config (it never writes that file itself and reloads
+    it live). Leaves a hand-written or Nix-managed file alone."""
+    if LUCIOLE_OUT.is_symlink() or (LUCIOLE_OUT.exists() and not
+                                    LUCIOLE_OUT.read_text().startswith("# Generated by penumbra")):
+        if data:
+            log(f"not styling Luciole: {LUCIOLE_OUT} is not penumbra's (set "
+                "programs.penumbra.luciole.settings instead of programs.luciole.settings)")
+        return
+    write_atomic(LUCIOLE_OUT, header("luciole") + tomli_w.dumps(luciole_config(data)))
+
+
+def apply_gtk(data: dict) -> None:
+    """Set the desktop UI font, keeping whatever size is already chosen."""
+    family = data.get("font_family")
+    if not family:
+        return
+    key = GTK_SCHEMA_PATH + "font-name"
+    r = run(["dconf", "read", key])
+    m = re.search(r"\s(\d+(?:\.\d+)?)'?\s*$", r.stdout) if r and r.returncode == 0 else None
+    size = m.group(1) if m else "11"
+    value = f"{family} {size}"
+    r = run(["dconf", "write", key, "'" + value.replace("'", "") + "'"])
+    if r is None or r.returncode != 0:
+        log(f"could not set the GTK font to {value}: {r.stderr.strip() if r else 'dconf missing'}")
 
 
 def clean_noctalia_settings(keep_wallpaper: bool = False) -> bool:
@@ -531,14 +701,16 @@ def set_wallpaper_live(path: str) -> None:
 def apply_selection(cfg: Config, state: dict, *, check: bool = True) -> dict:
     sel = selection(cfg, state)
     period = current_period(cfg)
-    noct, umb, wall = render(cfg, sel, period)
+    noct, umb, wall, apps = render(cfg, sel, period)
     if check:
-        errors = validate_rendered(noct, umb)
+        errors = validate_rendered(noct, umb, apps)
         if errors:
             raise PenumbraError("generated config is invalid, nothing changed:\n" + "\n".join(errors))
     clean_noctalia_settings()
     write_atomic(NOCTALIA_OUT, header("noctalia") + tomli_w.dumps(noct))
     write_atomic(UMBRIEL_OUT, header("umbriel") + tomli_w.dumps(umb))
+    apply_luciole(apps["luciole"])
+    apply_gtk(apps["gtk"])
     if os.environ.get("WAYLAND_DISPLAY"):
         # A running Noctalia can save its old in-memory state back over the
         # cleanup while it reloads; clean again once it has settled.
@@ -571,7 +743,7 @@ def cmd_set(cfg: Config, args) -> None:
         if value not in ("dark", "light", "auto"):
             raise PenumbraError("mode is dark, light or auto")
     elif value not in ("none", "") and not value.startswith(("builtin:", "community:", "wallpaper:", "color:", "/", "~")):
-        if value not in list_ids(cfg, kind):
+        if kind_missing(cfg, kind, value):
             raise PenumbraError(f"no {kind} named '{value}'. Try `penumbra list {PLURAL[kind]}`.")
     state = load_state()
     state.setdefault("overrides", {})[kind] = "" if value == "none" else value
@@ -633,68 +805,133 @@ def cmd_tick(cfg: Config, args) -> None:
     log(f"{period}: {Path(want).name}" if not want.startswith("color:") else f"{period}: {want}")
 
 
-def cmd_update(cfg: Config, args) -> None:
-    """Clone or fast-forward the themes repo, then re-render if anything changed."""
-    d = cfg.themes_dir
+def update_source(src: Source, force: bool) -> bool:
+    """Clone or fast-forward one git source. Returns True if its contents changed."""
+    d = src.path
     if not (d / ".git").exists():
-        if not cfg.repo_url:
-            raise PenumbraError(f"{d} is not a git checkout and no repo_url is set")
+        if not src.url:
+            return False  # a Nix store path or a plain folder: nothing to pull
+        if d.exists() and any(d.iterdir()):
+            raise PenumbraError(f"{src.name}: {d} exists but is not a git checkout")
         d.parent.mkdir(parents=True, exist_ok=True)
-        r = run(["git", "clone", "--depth", "1", cfg.repo_url, str(d)], timeout=1800)
+        r = run(["git", "clone", "--depth", "1", src.url, str(d)], timeout=1800)
         if r is None or r.returncode != 0:
-            raise PenumbraError(f"git clone failed: {r.stderr.strip() if r else 'git missing'}")
-        log(f"cloned {cfg.repo_url}")
-        changed = True
-    elif cfg.auto_update or args.force:
-        head = run(["git", "-C", str(d), "rev-parse", "HEAD"])
-        r = run(["git", "-C", str(d), "pull", "--ff-only", "--quiet"], timeout=1800)
-        if r is None or r.returncode != 0:
-            raise PenumbraError(f"git pull failed: {r.stderr.strip() if r else 'git missing'}")
-        changed = run(["git", "-C", str(d), "rev-parse", "HEAD"]).stdout != head.stdout
-    else:
-        changed = False
+            raise PenumbraError(f"{src.name}: git clone failed: {r.stderr.strip() if r else 'git missing'}")
+        log(f"{src.name}: cloned {src.url}")
+        return True
+    if not (src.auto_update or force):
+        return False
+    head = run(["git", "-C", str(d), "rev-parse", "HEAD"])
+    r = run(["git", "-C", str(d), "pull", "--ff-only", "--quiet"], timeout=1800)
+    if r is None or r.returncode != 0:
+        raise PenumbraError(f"{src.name}: git pull failed: {r.stderr.strip() if r else 'git missing'}")
+    return run(["git", "-C", str(d), "rev-parse", "HEAD"]).stdout != head.stdout
+
+
+def cmd_update(cfg: Config, args) -> None:
+    """Clone or fast-forward git sources, then re-render if anything changed."""
+    targets = [cfg.source(args.source)] if args.source else cfg.sources[1:]
+    changed, errors = False, []
+    for src in targets:
+        try:
+            changed |= update_source(src, args.force)
+        except PenumbraError as e:  # one broken source shouldn't block the others
+            errors.append(str(e))
     if changed and (load_state().get("theme") or cfg.default_theme):
         cmd_refresh(cfg, argparse.Namespace(no_check=False))
+    if errors:
+        raise PenumbraError("\n".join(errors))
+
+
+LIST_KINDS = {"themes": "theme", "palettes": "palette", "frames": "frame", "wallpapers": "wallpaper",
+              "widgets": "widgets", "bars": "bars", "fonts": "font"}
+
+
+def source_items(cfg: Config) -> list[dict]:
+    items = []
+    for src in cfg.sources:
+        m = src.manifest()
+        items.append({"name": src.name, "title": m.get("name", src.name),
+                      "description": m.get("description", ""), "path": str(src.path),
+                      "url": src.url or "", "exists": src.path.is_dir(),
+                      "writable": src.writable, "auto_update": src.auto_update})
+    return items
+
+
+def list_items(cfg: Config, kind: str, period: str) -> list[dict]:
+    """JSON entries for one kind. `ref` (source:id) always means the same file."""
+    items = []
+    for e in list_entries(cfg, kind):
+        i = e["id"]
+        bare = i.partition(":")[2] if e["shadowed"] else i
+        item = {"id": i, "ref": f"{e['source']}:{bare}", "source": e["source"], "shadowed": e["shadowed"]}
+        if kind == "wallpaper":
+            item["name"] = Path(bare).name.replace("_", " ").capitalize()
+            item["variants"] = sorted(wallpaper_sets(cfg)[i])
+            item["preview"] = resolve_wallpaper(cfg, i, period)
+        else:
+            meta = component_meta(cfg, kind, i)
+            item["name"] = meta.get("name", i)
+            item["description"] = meta.get("description", "")
+            if kind == "theme" and meta.get("wallpaper"):
+                try:
+                    item["preview"] = resolve_wallpaper(cfg, meta["wallpaper"], period)
+                except PenumbraError:
+                    pass
+        items.append(item)
+    if kind == "palette":
+        items += [{"id": f"builtin:{b}", "ref": f"builtin:{b}", "source": "noctalia",
+                   "shadowed": False, "name": b, "description": "Built into Noctalia"}
+                  for b in BUILTIN_PALETTES]
+    return items
+
+
+def current_info(cfg: Config, state: dict) -> dict:
+    sel = selection(cfg, state)
+    return {"theme": sel["theme"], "source": sel["source"], "mode": sel["mode"],
+            **{c: sel[c] for c in COMPONENTS},
+            "overridden": sorted(state.get("overrides", {})),
+            "period": current_period(cfg),
+            "wallpaper_file": state.get("last_wallpaper", "")}
 
 
 def cmd_list(cfg: Config, args) -> None:
-    kind = {"themes": "theme", "palettes": "palette", "frames": "frame",
-            "wallpapers": "wallpaper", "fonts": "font"}.get(args.kind, args.kind)
-    if kind == "theme":
-        ids = list_ids(cfg, "theme")
-    else:
-        ids = list_ids(cfg, kind)
+    if args.kind == "sources":
+        items = source_items(cfg)
+        if args.json:
+            print(json.dumps(items, indent=2))
+        else:
+            for it in items:
+                print(f"{it['name']:12} {it['path']}" + (f"  ({it['url']})" if it["url"] else ""))
+        return
+    state = load_state()
+    try:  # shadowing follows the current theme, so ids mean what `set` would pick
+        selection(cfg, state)
+    except PenumbraError:
+        cfg.prefer = None
+    period = current_period(cfg)
+    if args.kind == "all":  # everything a picker needs, in one call
+        out: dict = {"sources": source_items(cfg)}
+        try:
+            out["current"] = current_info(cfg, state)
+        except PenumbraError as e:
+            out["current"], out["error"] = {}, str(e)
+        prefer = cfg.prefer
+        for plural, kind in LIST_KINDS.items():
+            cfg.prefer = prefer
+            out[plural] = list_items(cfg, kind, period)
+        print(json.dumps(out, indent=2))
+        return
+    kind = LIST_KINDS[args.kind]
     if args.json:
-        period = current_period(cfg)
-        items = []
-        for i in ids:
-            item = {"id": i}
-            if kind == "wallpaper":
-                item["variants"] = sorted(wallpaper_sets(cfg)[i])
-                item["preview"] = resolve_wallpaper(cfg, i, period)
-            else:
-                meta = component_meta(cfg, kind, i)
-                item["name"] = meta.get("name", i)
-                item["description"] = meta.get("description", "")
-                if kind == "theme" and meta.get("wallpaper"):
-                    try:
-                        item["preview"] = resolve_wallpaper(cfg, meta["wallpaper"], period)
-                    except PenumbraError:
-                        pass
-            items.append(item)
-        print(json.dumps(items, indent=2))
+        print(json.dumps(list_items(cfg, kind, period), indent=2))
     else:
-        print("\n".join(ids))
+        print("\n".join(e["id"] + (f"  ({e['source']})" if len(cfg.sources) > 2 else "")
+                        for e in list_entries(cfg, kind)))
 
 
 def cmd_current(cfg: Config, args) -> None:
-    state = load_state()
-    sel = selection(cfg, state)
-    out = {"theme": sel["theme"], "mode": sel["mode"],
-           **{c: sel[c] for c in COMPONENTS},
-           "overridden": sorted(state.get("overrides", {})),
-           "period": current_period(cfg),
-           "wallpaper_file": state.get("last_wallpaper", "")}
+    out = current_info(cfg, load_state())
     if args.json:
         print(json.dumps(out, indent=2))
     else:
@@ -722,8 +959,8 @@ def cmd_validate(cfg: Config, args) -> None:
                 v = sel[c]
                 if v and not str(v).startswith(("builtin:", "community:", "wallpaper:", "color:")) and kind_missing(cfg, c, v):
                     problems.append(f"theme {t}: {c} '{v}' not found")
-            noct, umb, _ = render(cfg, sel, "day")
-            for e in validate_rendered(noct, umb):
+            noct, umb, _, apps = render(cfg, sel, "day")
+            for e in validate_rendered(noct, umb, apps):
                 problems.append(f"theme {t}: {e}")
         except PenumbraError as e:
             problems.append(f"theme {t}: {e}")
@@ -742,12 +979,16 @@ def cmd_validate(cfg: Config, args) -> None:
 def kind_missing(cfg: Config, kind: str, cid: str) -> bool:
     if kind == "wallpaper":
         return cid not in wallpaper_sets(cfg) and not cid.startswith(("/", "~"))
-    return cid not in list_ids(cfg, kind)
+    return find_component(cfg, kind, cid, ".json" if kind == "palette" else ".toml") is None
 
 
 def cmd_capture(cfg: Config, args) -> None:
     """Save the live widget layout, or the whole current selection, as a new component."""
-    base = cfg.themes_dir if (args.repo or cfg.capture_to_repo) else cfg.local_dir
+    target = cfg.source(args.to or cfg.capture_to)
+    if not target.writable:
+        raise PenumbraError(f"source '{target.name}' is read-only ({target.path}); "
+                            "capture into 'local' or a git checkout")
+    base = target.path
     state = load_state()
     if args.what == "widgets":
         dw = deep_merge(read_toml(NOCTALIA_OUT).get("desktop_widgets", {}),
@@ -778,6 +1019,9 @@ def cmd_capture(cfg: Config, args) -> None:
         theme.update({c: sel[c] for c in COMPONENTS if sel[c]})
         if sel["noctalia"]:
             theme["noctalia"] = sel["noctalia"]
+        for t in APP_TABLES:
+            if sel.get(t):
+                theme[t] = sel[t]
         if sel["umbriel"]:
             theme["umbriel"] = sel["umbriel"]
         path = base / "themes" / f"{args.name}.toml"
@@ -809,12 +1053,13 @@ def main(argv: list[str] | None = None) -> None:
     t = sub.add_parser("tick", help="update the day/evening/night wallpaper")
     t.add_argument("--force", action="store_true", help="also replace a hand-picked wallpaper")
 
-    u = sub.add_parser("update", help="clone or pull the themes repo")
+    u = sub.add_parser("update", help="clone or pull the git sources")
+    u.add_argument("source", nargs="?", help="only this source")
     u.add_argument("--force", action="store_true", help="pull even when auto_update is off")
 
     ls = sub.add_parser("list", help="list themes or components")
     ls.add_argument("kind", nargs="?", default="themes",
-                    choices=("themes", "palettes", "frames", "wallpapers", "widgets", "bars", "fonts"))
+                    choices=(*LIST_KINDS, "sources", "all"))
     ls.add_argument("--json", action="store_true")
 
     c = sub.add_parser("current", help="show what is applied")
@@ -826,11 +1071,11 @@ def main(argv: list[str] | None = None) -> None:
     cap = sub.add_parser("capture", help="save the live setup as a new component")
     cap.add_argument("what", choices=("widgets", "theme"))
     cap.add_argument("name")
-    cap.add_argument("--repo", action="store_true", help="write into the themes repo, not the local folder")
+    cap.add_argument("--to", metavar="SOURCE", help="source to save into (default: capture_to, else local)")
 
     args = p.parse_args(argv)
-    cfg = load_config()
     try:
+        cfg = load_config()
         globals()[f"cmd_{args.cmd}"](cfg, args)
     except PenumbraError as e:
         log(str(e))

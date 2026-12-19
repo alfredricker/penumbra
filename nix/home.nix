@@ -10,13 +10,26 @@ let
   toml = pkgs.formats.toml { };
   exe = lib.getExe cfg.package;
 
+  # Sources in lookup order: lower priority first, then by name.
+  sourceList = lib.sort (a: b: if a.priority == b.priority then a.name < b.name else a.priority < b.priority) (
+    lib.attrValues cfg.sources
+  );
+  gitSources = lib.filter (s: s.url != null) sourceList;
+
   engineConfig = toml.generate "penumbra-config.toml" (
     lib.filterAttrs (_: v: v != null) {
-      themes_dir = cfg.themes.path;
       local_dir = "${config.xdg.dataHome}/penumbra/local";
-      repo_url = cfg.themes.url;
-      auto_update = cfg.themes.autoUpdate;
-      capture_to_repo = cfg.themes.captureToRepo;
+      source = map (
+        s:
+        {
+          inherit (s) name;
+          path = toString s.path;
+          auto_update = s.autoUpdate;
+        }
+        // lib.optionalAttrs (s.url != null) { inherit (s) url; }
+      ) sourceList;
+      capture_to = cfg.captureTo;
+      bar_button = cfg.picker.enable && cfg.picker.barButton;
       default_theme = cfg.defaultTheme;
       # Umbriel's sample effects (pulse borders, reveal, glow cursor...),
       # referenced from frames as @effects/<kind>/<name>/effect.toml.
@@ -34,6 +47,8 @@ let
       };
     }
   );
+
+  lucioleSettings = toml.generate "penumbra-luciole.toml" cfg.luciole.settings;
 
   sessionUnit = {
     After = [ "graphical-session.target" ];
@@ -64,35 +79,76 @@ in
       description = "Theme used until one is picked, and when the picked one disappears from the repo.";
     };
 
-    themes = {
-      url = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "https://github.com/alfredricker/brittfred-themes.git";
-        description = "Git repository with themes, components and wallpapers. Cloned at first login.";
-      };
-      path = lib.mkOption {
-        type = lib.types.str;
-        default = "${config.xdg.dataHome}/penumbra/themes";
-        defaultText = lib.literalExpression ''"''${config.xdg.dataHome}/penumbra/themes"'';
-        description = ''
-          Where the themes live. Point it at your own working copy to edit
-          themes in place (and turn autoUpdate off so it is never pulled).
-        '';
-      };
-      autoUpdate = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = "Pull the themes repo hourly. New themes and wallpapers then appear without a rebuild.";
-      };
-      captureToRepo = lib.mkOption {
-        type = lib.types.bool;
-        default = false;
-        description = ''
-          Save `penumbra capture` output into the themes repo (to commit and
-          share) instead of ~/.local/share/penumbra/local.
-        '';
-      };
+    sources = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule (
+          { name, ... }:
+          {
+            options = {
+              name = lib.mkOption {
+                type = lib.types.str;
+                default = name;
+                readOnly = true;
+                internal = true;
+              };
+              url = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "https://github.com/alfredricker/brittfred-themes.git";
+                description = "Git repository to clone into `path` at first login and pull hourly (if autoUpdate).";
+              };
+              path = lib.mkOption {
+                type = lib.types.either lib.types.path lib.types.str;
+                default = "${config.xdg.dataHome}/penumbra/sources/${name}";
+                defaultText = lib.literalExpression ''"''${config.xdg.dataHome}/penumbra/sources/<name>"'';
+                example = lib.literalExpression "inputs.my-themes";
+                description = ''
+                  Where the source lives. Either a flake input or other store
+                  path (read-only; it changes with `nix flake update`), or a
+                  folder: a clone of `url`, or your own working copy to edit
+                  themes in place (then turn autoUpdate off).
+                '';
+              };
+              autoUpdate = lib.mkOption {
+                type = lib.types.bool;
+                default = true;
+                description = "Pull `url` hourly, so new themes appear without a rebuild.";
+              };
+              priority = lib.mkOption {
+                type = lib.types.int;
+                default = 100;
+                description = ''
+                  Lookup order when two sources have a theme or component with
+                  the same id; lower comes first. A theme always prefers its own
+                  source's components, and `source:id` picks one exactly.
+                '';
+              };
+            };
+          }
+        )
+      );
+      default = { };
+      example = lib.literalExpression ''
+        {
+          brittfred.url = "https://github.com/alfredricker/brittfred-themes.git";
+          mine.path = inputs.my-themes;
+        }
+      '';
+      description = ''
+        Where themes and components come from. Each source is a folder laid
+        out as in docs/theme-format.md. Captures go to
+        ~/.local/share/penumbra/local, which is always searched first.
+      '';
+    };
+
+    captureTo = lib.mkOption {
+      type = lib.types.str;
+      default = "local";
+      example = "brittfred";
+      description = ''
+        Source `penumbra capture` saves into: "local", or a writable source
+        (a git checkout, to commit and share).
+      '';
     };
 
     monitor = {
@@ -144,6 +200,45 @@ in
       };
     };
 
+    picker = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          The theme picker: a Noctalia panel for switching themes and
+          changing pieces. Open it from the bar button or with
+          `noctalia msg panel-toggle penumbra/picker:panel`.
+        '';
+      };
+      barButton = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Put the picker's button on the first bar of every theme (before the
+          control center). Off: place `penumbra/picker:button` in a bars file
+          yourself, or use only a keybind.
+        '';
+      };
+    };
+
+    luciole.settings = lib.mkOption {
+      type = toml.type;
+      default = { };
+      example = lib.literalExpression ''
+        {
+          browser.background_opacity = 0.88;
+        }
+      '';
+      description = ''
+        Luciole preferences, in the layout of its config.toml. penumbra owns
+        ~/.config/luciole/config.toml so themes can style Luciole (a `[luciole]`
+        table in a frame, font, bars or theme); these settings are merged on
+        top and always win. Use this instead of `programs.luciole.settings`,
+        which would take the file over and stop the theming. Changes made in
+        Luciole's own Settings page still win over both.
+      '';
+    };
+
     extraTemplates = lib.mkOption {
       type = with lib.types; listOf str;
       default = [ ];
@@ -157,14 +252,38 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = lib.all (n: !(lib.elem n [ "local" "builtin" "community" "wallpaper" "color" ]) && !(lib.hasInfix ":" n)) (
+          lib.attrNames cfg.sources
+        );
+        message = "programs.penumbra.sources: names local, builtin, community, wallpaper and color are reserved, and names can't contain ':'.";
+      }
+      {
+        assertion = cfg.captureTo == "local" || cfg.sources ? ${cfg.captureTo};
+        message = "programs.penumbra.captureTo: no source named ${cfg.captureTo}.";
+      }
+    ];
+
     home.packages = [ cfg.package ];
     xdg.configFile."penumbra/config.toml".source = engineConfig;
+    xdg.configFile."penumbra/luciole.toml".source = lucioleSettings;
+
+    # The picker is a Noctalia plugin; Noctalia scans this folder (keeping its
+    # official and community plugin sources).
+    xdg.dataFile."noctalia/plugins/penumbra-picker" = lib.mkIf cfg.picker.enable {
+      source = ../noctalia-plugins/picker;
+    };
+    programs.noctalia.settings.plugins.enabled = lib.mkIf cfg.picker.enable [ "penumbra/picker" ];
 
     # Render the current theme at login (cloning the repo the first time).
     systemd.user.services.penumbra = {
       Unit = sessionUnit // {
         Description = "Apply the penumbra theme";
-        X-Restart-Triggers = [ engineConfig ];
+        X-Restart-Triggers = [
+          engineConfig
+          lucioleSettings
+        ];
       };
       Service = {
         Type = "oneshot";
@@ -198,16 +317,16 @@ in
       Install.WantedBy = [ "graphical-session.target" ];
     };
 
-    systemd.user.services.penumbra-update = lib.mkIf cfg.themes.autoUpdate {
+    systemd.user.services.penumbra-update = lib.mkIf (lib.any (s: s.autoUpdate) gitSources) {
       Unit = sessionUnit // {
-        Description = "Pull the penumbra themes repo";
+        Description = "Pull the penumbra theme sources";
       };
       Service = {
         Type = "oneshot";
         ExecStart = "${exe} update";
       };
     };
-    systemd.user.timers.penumbra-update = lib.mkIf cfg.themes.autoUpdate {
+    systemd.user.timers.penumbra-update = lib.mkIf (lib.any (s: s.autoUpdate) gitSources) {
       Unit = sessionUnit;
       Timer = {
         OnStartupSec = "2min";

@@ -1,9 +1,12 @@
 # Theme format
 
-A themes repo (for us, `brittfred-themes`) holds only data. penumbra reads it
-at runtime, so adding or editing a theme needs a `git push`, not a rebuild.
+A theme source (for us, `brittfred-themes`) holds only data. penumbra reads it
+at runtime, so adding or editing a theme in a git source needs a `git push`,
+not a rebuild. A source can also be a flake input (updated with
+`nix flake update`) or any folder.
 
 ```
+penumbra.toml         optional: name and description of the source
 themes/<id>.toml      a theme: one choice per component
 palettes/<id>.json    Noctalia palette files
 frames/<id>.toml      Umbriel window look
@@ -15,7 +18,23 @@ walls/                wallpapers (any folder depth)
 
 Ids are file names without the extension. Things saved with
 `penumbra capture` go to `~/.local/share/penumbra/local/` (same layout) and
-shadow repo files with the same id.
+shadow files with the same id elsewhere.
+
+### Several sources
+
+With more than one source, a plain id is looked up in `local`, then in the
+source of the current theme, then in the others by priority. So a theme's
+own `frame = "glass"` means its own repo's glass. To take a piece from a
+particular source, prefix it: `frame = "brittfred:glass"`, or
+`penumbra set frame brittfred:glass`. `penumbra list` shows clashing copies
+with the prefix, and `--json` gives each entry a `ref` that never changes
+meaning.
+
+```toml
+# penumbra.toml at the root of a source (optional)
+name = "Brittfred"
+description = "Fred's and Britt's themes."
+```
 
 ## Themes
 
@@ -137,6 +156,30 @@ Widget settings: <https://docs.noctalia.dev/noctalia/desktop/widgets/>.
 The windows are 90 minutes centered on sunrise and sunset by default
 (`programs.penumbra.sun`). A missing image falls back to the nearest one
 (evening → day → night). `color:#112233` is a solid color.
+
+## Apps: Luciole and GTK
+
+Noctalia's templates recolor GTK, Qt and Luciole. For the rest of an app's
+look, any frame, font, bars or theme file may carry these tables. They are
+layered frame < font < bars < theme, and penumbra takes them out before
+handing the file to Noctalia or Umbriel.
+
+```toml
+# Luciole: the same layout as its config.toml, written to
+# ~/.config/luciole/config.toml. Luciole reloads it live.
+[luciole.browser]
+corner_radius_scale = 1.4      # 0 square .. 2 extra round
+
+# GTK: the GNOME interface font that GTK apps and Luciole use. Only the
+# family changes; the size already set stays.
+[gtk]
+font_family = "Geist"
+```
+
+A user's own Luciole preferences (`programs.penumbra.luciole.settings` in Nix)
+are merged over the theme's, so a theme sets the look but never overrides
+someone's settings. penumbra leaves `config.toml` alone if it didn't write it,
+for example if `programs.luciole.settings` manages it.
 
 ## Checking
 

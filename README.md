@@ -25,10 +25,15 @@ User (`homeModules.default`, `programs.penumbra`):
 
 - Umbriel and Noctalia set up to load what penumbra renders (`nix/base.nix`):
   Noctalia autostart, the generated includes, app recoloring templates
-- the themes repo (`themes.url`) cloned to `~/.local/share/penumbra/themes`,
-  pulled hourly
+- theme sources (`sources.<name>`): git repos cloned to
+  `~/.local/share/penumbra/sources/<name>` and pulled hourly, flake inputs, or
+  your own working copy
 - the theme applied at login, and day/evening/night wallpapers swapped
   around sunrise and sunset
+- a theme picker in the bar (a Noctalia plugin, `noctalia-plugins/picker`):
+  theme cards with previews, and one dropdown per piece with undo
+  (`picker.enable`, `picker.barButton`; open it with
+  `noctalia msg panel-toggle penumbra/picker:panel`)
 
 ## Use
 
@@ -45,7 +50,8 @@ inputs.penumbra.homeModules.default
 {
   programs.penumbra = {
     enable = true;
-    themes.url = "https://github.com/you/your-themes.git";
+    sources.mine.url = "https://github.com/you/your-themes.git";
+    # sources.friend.path = inputs.friend-themes;   # a flake input works too
     defaultTheme = "cupertino";
   };
 }
@@ -56,16 +62,17 @@ Don't also import the umbriel or noctalia modules yourself: this flake does.
 ## Commands
 
 ```
-penumbra list [themes|palettes|frames|wallpapers|widgets|bars|fonts] [--json]
+penumbra list [themes|palettes|frames|wallpapers|widgets|bars|fonts|sources] [--json]
 penumbra apply <theme>              switch theme
 penumbra set <component> <id>       change one piece: palette, frame, wallpaper, widgets, bars, font, mode
 penumbra reset [component]          back to the theme's choices
 penumbra current [--json]           what is applied
-penumbra capture widgets <name>     save the widget layout you arranged (Mod+Shift+D)
+penumbra list all --json            everything at once (what the picker reads)
+penumbra capture widgets <name> [--to SOURCE]   save the widget layout you arranged (Mod+Shift+D)
 penumbra capture theme <name>       save the current mix as a theme
 penumbra sun                        today's morning/day/evening/night times
 penumbra validate                   check every theme in the repo
-penumbra update                     pull the themes repo now
+penumbra update [source]            pull the git sources now
 ```
 
 ## How it layers
