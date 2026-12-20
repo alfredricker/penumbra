@@ -17,6 +17,7 @@ local TABS = { "Themes", "Customize" }
 local CARD_W, PREVIEW_H = 260, 146
 local CARD_H = PREVIEW_H + 84 -- preview, name, two lines of description
 local LABEL_W = 96
+local PAGE_SIZE = 4 -- themes per page (2 x 2)
 
 -- A label in a fixed-width slot (labels don't take a width themselves).
 local function fieldLabel(key, text)
@@ -26,10 +27,11 @@ local function fieldLabel(key, text)
 end
 
 local tab = 1
+local page, pageChosen = 1, false
 local themes, current, lists, sources = {}, {}, {}, {}
 local busy, errorText = false, nil
 
-local render
+local render, jumpToCurrent
 
 local function trim(s)
   return noctalia.string.trim(s or "")
@@ -54,6 +56,10 @@ local function loadAll()
       current, sources, themes = value.current or {}, value.sources or {}, value.themes or {}
       for _, c in ipairs(COMPONENTS) do
         lists[c.list] = value[c.list] or {}
+      end
+      if not pageChosen and #themes > 0 then
+        pageChosen = true
+        jumpToCurrent()
       end
     end
     render()
@@ -156,11 +162,31 @@ local function themeCard(t)
   })
 end
 
+local function pageCount()
+  return math.max(1, math.ceil(#themes / PAGE_SIZE))
+end
+
+local function setPage(p)
+  page = math.max(1, math.min(p, pageCount()))
+end
+
+-- First load: open on the page holding the current theme.
+jumpToCurrent = function()
+  for i, t in ipairs(themes) do
+    if isCurrent(current.theme, t) then
+      setPage(math.ceil(i / PAGE_SIZE))
+      return
+    end
+  end
+end
+
 local function themesTab()
+  setPage(page) -- the list may have shrunk
+  local first = (page - 1) * PAGE_SIZE + 1
   local rows = {}
-  for i = 1, #themes, 2 do
+  for i = first, math.min(first + PAGE_SIZE - 1, #themes), 2 do
     local cells = { themeCard(themes[i]) }
-    if themes[i + 1] then
+    if themes[i + 1] and i + 1 < first + PAGE_SIZE then
       table.insert(cells, themeCard(themes[i + 1]))
     end
     table.insert(rows, ui.row({ key = "row-" .. i, gap = 12 }, cells))
@@ -168,8 +194,49 @@ local function themesTab()
   if #themes == 0 then
     table.insert(rows, ui.label({ text = errorText and "" or "Loading themes...", color = "on_surface_variant" }))
   end
-  local shown = math.max(1, math.min(math.ceil(#themes / 2), 2.6)) -- rows before scrolling
-  return ui.scroll({ height = shown * (CARD_H + 12), gap = 12 }, rows)
+  -- Always as tall as a full page, so the panel doesn't jump on a short last page.
+  local fullRows = math.max(1, math.min(math.ceil(#themes / 2), PAGE_SIZE / 2))
+  local grid = ui.column({ key = "grid", gap = 12, minHeight = fullRows * CARD_H + (fullRows - 1) * 12 }, rows)
+  local pages = pageCount()
+  if pages <= 1 then
+    return grid
+  end
+  return ui.column({ gap = 10 }, {
+    grid,
+    ui.row({ key = "pager", gap = 8, align = "center" }, {
+      ui.label({
+        text = string.format("%d themes", #themes),
+        fontSize = 11,
+        color = "on_surface_variant",
+        flexGrow = 1,
+      }),
+      ui.button({
+        key = "page-prev",
+        glyph = "chevron-left",
+        variant = "ghost",
+        controlSize = "sm",
+        tooltip = "Previous page",
+        enabled = page > 1,
+        onClick = function()
+          setPage(page - 1)
+          render()
+        end,
+      }),
+      ui.label({ text = string.format("%d / %d", page, pages), fontSize = 12, color = "on_surface" }),
+      ui.button({
+        key = "page-next",
+        glyph = "chevron-right",
+        variant = "ghost",
+        controlSize = "sm",
+        tooltip = "Next page",
+        enabled = page < pages,
+        onClick = function()
+          setPage(page + 1)
+          render()
+        end,
+      }),
+    }),
+  })
 end
 
 local function componentRow(c)
@@ -351,6 +418,7 @@ render = function()
 end
 
 function onOpen(_)
+  pageChosen = false
   if not noctalia.commandExists("penumbra") then
     errorText = "penumbra is not on Noctalia's PATH."
   end
