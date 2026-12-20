@@ -376,16 +376,19 @@ def coordinates(cfg: Config) -> tuple[float, float] | None:
     return None
 
 
-def sun_times(cfg: Config, day: dt.date) -> tuple[dt.datetime, dt.datetime] | None:
+def sun_times(cfg: Config, day: dt.date, tz: dt.tzinfo | None = None) -> tuple[dt.datetime, dt.datetime] | None:
     coords = coordinates(cfg)
     if coords is None:
         return None
     from astral import Observer
     from astral.sun import sunrise, sunset
     obs = Observer(latitude=coords[0], longitude=coords[1])
+    # Pass the local tz so astral computes sunrise/sunset for the local calendar
+    # day rather than the UTC date (which shifts sunset/sunrise across midnight).
+    tz = tz or dt.datetime.now().astimezone().tzinfo
     try:
-        return (sunrise(obs, date=day, tzinfo=dt.timezone.utc),
-                sunset(obs, date=day, tzinfo=dt.timezone.utc))
+        return (sunrise(obs, date=day, tzinfo=tz).astimezone(dt.timezone.utc),
+                sunset(obs, date=day, tzinfo=tz).astimezone(dt.timezone.utc))
     except ValueError:  # polar day/night
         return None
 
@@ -393,7 +396,7 @@ def sun_times(cfg: Config, day: dt.date) -> tuple[dt.datetime, dt.datetime] | No
 def periods(cfg: Config, day: dt.date) -> list[tuple[str, dt.datetime, dt.datetime]]:
     """(period, start, end) in UTC for a local calendar day."""
     local = dt.datetime.now().astimezone().tzinfo
-    times = sun_times(cfg, day)
+    times = sun_times(cfg, day, local)
     if times is None:  # no location: fixed local clock times
         def at(h: float) -> dt.datetime:
             return dt.datetime.combine(day, dt.time(int(h), int(h % 1 * 60)), local).astimezone(dt.timezone.utc)
