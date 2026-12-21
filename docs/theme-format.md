@@ -5,13 +5,19 @@ at runtime, so adding or editing a theme in a git source needs a `git push`,
 not a rebuild. A source can also be a flake input (updated with
 `nix flake update`) or any folder.
 
+A theme is only a look: colors, light/dark, wallpaper, font, and how the bars
+and dock look. How a machine works is the machine's and no theme changes it:
+its window frame (`programs.penumbra.frame`, or `penumbra set frame`), its
+window layout (Umbriel `[layout]`), which bars it has and what is on them,
+whether its dock shows or hides, and its desktop widgets (Noctalia's edit
+mode, Mod+Shift+D).
+
 ```
 penumbra.toml         optional: name and description of the source
-themes/<id>.toml      a theme: one choice per component
+themes/<id>.toml      a theme: palette, wallpaper, bar style, font, mode
 palettes/<id>.json    Noctalia palette files
-frames/<id>.toml      Umbriel window look
-widgets/<id>.toml     desktop widget layouts
-bars/<id>.toml        Noctalia bars and dock
+frames/<id>.toml      Umbriel window styles, picked per machine
+bars/<id>.toml        how the bars and dock look
 fonts/<id>.toml       the shell font
 walls/                wallpapers (any folder depth)
 ```
@@ -24,8 +30,8 @@ shadow files with the same id elsewhere.
 
 With more than one source, a plain id is looked up in `local`, then in the
 source of the current theme, then in the others by priority. So a theme's
-own `frame = "glass"` means its own repo's glass. To take a piece from a
-particular source, prefix it: `frame = "brittfred:glass"`, or
+own `bars = "floating"` means its own repo's floating. To take a piece from a
+particular source, prefix it: `bars = "brittfred:floating"`, or
 `penumbra set frame brittfred:glass`. `penumbra list` shows clashing copies
 with the prefix, and `--json` gives each entry a `ref` that never changes
 meaning.
@@ -43,19 +49,25 @@ name = "Cupertino"
 description = "Shown in the theme picker."
 mode = "light"                  # dark | light | auto (auto follows sunrise/sunset)
 palette = "plum"                # see Palettes
-frame = "mac"
 wallpaper = "anime_a_building_with_boats"
-widgets = "corner"              # or "" for no desktop widgets
-bars = "menubar-dock"           # or "" for no bar
+bars = "menubar-dock"           # bar and dock style, or "" for Noctalia's own
 font = "inter"                  # or leave out for the system font
 
-# Optional: any other Noctalia or Umbriel settings, merged last.
-[umbriel.layout]
-gap = 12
+# Optional: any other Noctalia or Umbriel look settings, merged last.
+[umbriel.appearance]
+corner_radius = 12
 ```
 
-Every component can be changed on its own (`penumbra set frame glass`) and
-`penumbra reset` goes back to the theme's choices.
+Every piece can be changed on its own (`penumbra set palette builtin:Nord`)
+and `penumbra reset` goes back to the theme's choices.
+
+penumbra drops (and logs) machine settings wherever they appear in theme
+data, so a theme can't change how a machine works: Umbriel `[layout]`;
+Noctalia `[desktop_widgets]`; a bar's `order`, `position`,
+`start`/`center`/`end`, `enabled`, hiding and space reservation; the dock's
+`enabled`, `position`, `auto_hide`, `smart_auto_hide`, `reserve_space`,
+`show_running`, `launcher_position` and `pinned`. Older `frame` and
+`widgets` keys in a theme are ignored (`penumbra validate` lists them).
 
 ## Palettes
 
@@ -75,7 +87,9 @@ Palette file: <https://docs.noctalia.dev/noctalia/theming/palette/>.
 
 ## Frames
 
-Umbriel config: `[appearance]` (borders, corners, title bars, shadow, blur),
+A machine's window style, the same under every theme: set it with
+`programs.penumbra.frame = "mac";`, or `penumbra set frame <id>` (kept until
+`penumbra reset frame`). Umbriel config: `[appearance]` (borders, corners, title bars, shadow, blur),
 `[colors]`, `[animation]`, `[effects]` and `[[window_rule]]` entries. See
 <https://docs.noctalia.dev/umbriel/>. A `[penumbra]` table holds the name
 and description.
@@ -100,10 +114,25 @@ its own shaders next to it.
 
 ## Bars
 
-Noctalia `[bar]`, `[bar.<name>]` and `[dock]` settings. See
-<https://docs.noctalia.dev/noctalia/bar/> and `/noctalia/dock/`. Leave
-`dock.pinned` out: pinned apps belong to the person, and are set in Nix
-(`programs.noctalia.settings.dock.pinned`) or by pinning in the dock.
+How the bars and the dock look, not which exist or what is on them. `[bar]`
+keys (thickness, corners, margins, opacity, blur, shadow, padding, widget
+spacing, capsules...) style every bar the machine has; `[dock]` keys (icon
+size, corners, opacity, blur, magnification, dots...) style its dock. See
+<https://docs.noctalia.dev/noctalia/bar/> and `/noctalia/dock/`.
+
+```toml
+[bar]
+thickness = 28
+background_opacity = 0.75
+
+[dock]
+icon_size = 48
+magnification = true
+```
+
+Each machine sets its bars (`bar.order`, `bar.<name>.position` and
+`start`/`center`/`end`) and its dock's behaviour (`dock.enabled`,
+`smart_auto_hide`, `pinned`...) in `programs.noctalia.settings`.
 
 ## Fonts
 
@@ -119,27 +148,10 @@ description = "Clean and modern, a little tighter than Inter."
 font_family = "Geist"
 ```
 
-## Widgets
+## Desktop widgets
 
-```toml
-[penumbra]
-name = "Corner"
-
-[[widget]]
-id = "clock"              # any unique name
-type = "clock"            # clock, weather, media_player, sysmon, calendar...
-x = 0.84                  # center, as a fraction of the screen width
-y = 0.2                   # center, as a fraction of the screen height
-width = 420               # logical pixels on a 1920x1080 screen,
-height = 150              #   scaled to the real one
-settings = { clock_style = "digital", format = "{:%I:%M}" }
-```
-
-Fractions keep a layout working on both our screens. To lay one out by hand:
-`Mod+Shift+D` toggles Noctalia's widget editor, then
-`penumbra capture widgets <name>` saves what you arranged.
-
-Widget settings: <https://docs.noctalia.dev/noctalia/desktop/widgets/>.
+Not part of a theme: each machine arranges its own with Noctalia's edit mode
+(`Mod+Shift+D`), and theme changes leave them alone.
 
 ## Wallpapers
 

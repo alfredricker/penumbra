@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 """penumbra: switch Umbriel + Noctalia themes at runtime.
 
-A theme picks one of each component from the themes repo:
+A theme is a look. It picks one of each of these from the themes repo:
 
     palette    Noctalia palette (palettes/<id>.json, or builtin:/community:/wallpaper:)
-    frame      Umbriel window look: borders, title bars, blur, animations (frames/<id>.toml)
     wallpaper  an image in walls/, or a day/evening/night set (walls/<id>_<variant>.*)
-    widgets    desktop widgets placed as fractions of the screen (widgets/<id>.toml)
-    bars       Noctalia bars and dock (bars/<id>.toml)
+    bars       how the bars and the dock look: thickness, corners, opacity, blur,
+               icon size, magnification... (bars/<id>.toml)
     font       the shell font (fonts/<id>.toml)
+
+Everything else is the machine's, and no theme changes it:
+
+    frame      Umbriel window look: borders, title bars, blur, animations
+               (frames/<id>.toml), picked in the Nix config (`frame`) or with
+               `penumbra set frame`, which lasts across theme changes
+    layout     tiling, scrolling or floating windows (Umbriel's [layout])
+    bars/dock  which bars and widgets exist, where they sit, whether the dock
+               shows and hides (Noctalia settings in Nix, or its Settings GUI)
+    widgets    desktop widgets (Noctalia's edit mode)
 
 penumbra renders the selection into two files that the Nix-managed configs load
 on top of their base settings, and both programs reload them live:
@@ -66,13 +75,14 @@ GTK_SCHEMA_PATH = "/org/gnome/desktop/interface/"
 # App tables a component or theme may carry, applied outside Noctalia/Umbriel.
 APP_TABLES = ("luciole", "gtk")
 GTK_KEYS = ("font_family",)
-# The theme picker's bar button (Noctalia plugin shipped with penumbra).
-PICKER_PLUGIN = "penumbra/picker"
-PICKER_WIDGET = PICKER_PLUGIN + ":button"
-
-COMPONENTS = ("palette", "frame", "wallpaper", "widgets", "bars", "font")
+# What a theme picks, and what `set` changes. The frame is the machine's: a
+# theme's `frame` key is ignored.
+THEME_COMPONENTS = ("palette", "wallpaper", "bars", "font")
+COMPONENTS = ("palette", "frame", "wallpaper", "bars", "font")
 COMPONENT_DIRS = {"palette": "palettes", "frame": "frames", "wallpaper": "walls",
-                  "widgets": "widgets", "bars": "bars", "font": "fonts", "theme": "themes"}
+                  "bars": "bars", "font": "fonts", "theme": "themes"}
+# Theme keys from older versions that no longer do anything.
+RETIRED_THEME_KEYS = ("frame", "widgets")
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".jxl", ".avif", ".gif", ".bmp", ".heic")
 VARIANTS = ("day", "evening", "night")
 # Which image each period shows, best first. Morning uses the evening image.
@@ -82,31 +92,37 @@ PERIOD_PREFERENCE = {
     "evening": ("evening", "day", "night"),
     "night": ("night", "evening", "day"),
 }
-# Noctalia settings a theme owns (None = the whole table). Settings-GUI edits
-# to these are cleared from settings.toml when a theme is applied, or they
-# would win over it. Other [theme] keys, such as templates, are left alone.
+# Noctalia settings a theme owns. Settings-GUI edits to these are cleared
+# from settings.toml when a theme is applied, or they would win over it.
+# Other [theme] keys, such as templates, are left alone. The bars' and the
+# dock's look keys (everything but the machine keys below) are owned too.
 NOCTALIA_OWNED = {
     "theme": ("mode", "shell_mode", "source", "builtin", "community_palette",
               "custom_palette", "wallpaper_scheme", "pure_black_dark"),
-    "bar": None,
-    "dock": None,
-    "desktop_widgets": None,
     "shell": ("font_family",),
 }
-# ...except these, which belong to the person rather than the look.
-NOCTALIA_KEEP = {"dock": ("pinned",)}
-# Widget sizes in theme files are logical pixels on this reference screen.
-REF_W, REF_H = 1920.0, 1080.0
+# Bar and dock settings about layout and behaviour rather than look: which
+# bars exist, their widgets, where they sit, hiding. They belong to each
+# machine; a bars component or a theme can't set them (they are dropped).
+BAR_MACHINE_KEYS = frozenset((
+    "order", "position", "start", "center", "end", "enabled", "auto_hide",
+    "auto_hide_delay", "auto_hide_reserve_space", "reserve_space", "layer",
+    "show_on_workspace_switch", "dead_zone_action", "dead_zone_click_through",
+    "show_tooltip", "monitor", "monitors", "output", "outputs"))
+DOCK_MACHINE_KEYS = frozenset((
+    "enabled", "position", "auto_hide", "smart_auto_hide", "auto_hide_reveal_delay",
+    "reserve_space", "layer", "show_running", "active_monitor_only",
+    "launcher_position", "pinned", "monitor", "monitors", "output", "outputs"))
+# Whole tables a theme never sets: desktop widgets (Noctalia), and how
+# windows are laid out (Umbriel).
+NOCTALIA_MACHINE_TABLES = ("desktop_widgets",)
+UMBRIEL_MACHINE_TABLES = ("layout",)
 PALETTE_PREFIX = "penumbra-"
 # Noctalia's built-in palettes (src/cli/schema_msg.h kBuiltinPaletteNames).
 BUILTIN_PALETTES = ("Ayu", "Catppuccin", "Dracula", "Eldritch", "Gruvbox", "Kanagawa",
                     "Noctalia", "Nord", "Rosé Pine", "Tokyo-Night")
 PLURAL = {"palette": "palettes", "frame": "frames", "wallpaper": "wallpapers",
-          "widgets": "widgets", "bars": "bars", "font": "fonts", "theme": "themes"}
-# Noctalia's current widget placement format. Writing it (with the screen size
-# the layout was placed on) stops Noctalia migrating or remapping the widgets,
-# which it would save to settings.toml, where they'd win over every theme.
-WIDGET_SCHEMA = 2
+          "bars": "bars", "font": "fonts", "theme": "themes"}
 
 
 class PenumbraError(Exception):
@@ -209,12 +225,10 @@ class Config:
         # The source of the theme being rendered; its components win plain-id lookups.
         self.prefer: str | None = None
         self.default_theme: str | None = data.get("default_theme")
-        self.bar_button: bool = data.get("bar_button", False)
+        # This machine's window frame, unless `penumbra set frame` chose another.
+        self.frame: str | None = data.get("frame") or None
         effects = data.get("umbriel_effects")
         self.umbriel_effects = Path(effects) if effects else None
-        mon = data.get("monitor", {})
-        self.monitor_name: str | None = mon.get("name")
-        self.monitor_size = (float(mon.get("width", REF_W)), float(mon.get("height", REF_H)))
         sun = data.get("sun", {})
         self.window_minutes = float(sun.get("window_minutes", 90))
         self.offset_minutes = float(sun.get("offset_minutes", 0))
@@ -426,7 +440,8 @@ def current_period(cfg: Config, now: dt.datetime | None = None) -> str:
 # ---------------------------------------------------------------- selection
 
 def selection(cfg: Config, state: dict) -> dict:
-    """Effective component ids: the theme's choices with per-component overrides on top."""
+    """Effective component ids: the theme's choices with per-component overrides
+    on top, and the machine's frame."""
     theme_id = state.get("theme") or cfg.default_theme
     if not theme_id:
         raise PenumbraError("no theme applied and no default_theme configured")
@@ -440,8 +455,9 @@ def selection(cfg: Config, state: dict) -> dict:
     sel = {"theme": theme_id, "source": src.name, "mode": theme.get("mode", "dark"),
            "noctalia": theme.get("noctalia", {}), "umbriel": theme.get("umbriel", {}),
            **{t: theme.get(t, {}) for t in APP_TABLES}}
-    for c in COMPONENTS:
+    for c in THEME_COMPONENTS:
         sel[c] = state.get("overrides", {}).get(c, theme.get(c))
+    sel["frame"] = state.get("frame") or cfg.frame
     if "mode" in state.get("overrides", {}):
         sel["mode"] = state["overrides"]["mode"]
     return sel
@@ -472,63 +488,53 @@ def render_palette(cfg: Config, spec: str | None) -> dict:
     return {"source": "custom", "custom_palette": name}
 
 
-def umbriel_outputs() -> list[dict]:
-    r = run(["umbriel", "outputs", "--json"], timeout=3)
-    if r is None or r.returncode != 0:
-        return []
-    try:
-        data = json.loads(r.stdout)
-    except json.JSONDecodeError:
-        return []
-    return data.get("outputs", []) if isinstance(data, dict) else data
+def without(data: dict, keys, what: str) -> dict:
+    """data minus the machine's keys, saying which were dropped."""
+    dropped = sorted(k for k in data if k in keys)
+    if dropped:
+        log(f"ignoring {what} {', '.join(dropped)}: set by each machine, not a theme")
+    return {k: v for k, v in data.items() if k not in keys}
 
 
-def _size(v) -> tuple[float, float] | None:
-    if isinstance(v, dict) and "width" in v:
-        return float(v["width"]), float(v["height"])
-    if isinstance(v, (list, tuple)) and len(v) == 2:
-        return float(v[0]), float(v[1])
-    return None
+def bar_style(bars: dict, what: str) -> dict:
+    """A bars component's look for every bar: the plain keys of its [bar]
+    table. (Older files styled one named bar, [bar.<name>]; the first one
+    counts.)"""
+    bar = bars.get("bar", {})
+    style = {k: v for k, v in bar.items() if not isinstance(v, dict)}
+    named = [k for k, v in bar.items() if isinstance(v, dict)]
+    first = (bar.get("order") or named or [None])[0]
+    if isinstance(bar.get(first), dict):
+        style = deep_merge({k: v for k, v in bar[first].items() if not isinstance(v, dict)}, style)
+    return without(style, BAR_MACHINE_KEYS, f"{what} bar")
 
 
-def widget_output(cfg: Config) -> tuple[str | None, float, float]:
-    """The output desktop widgets go on, and its logical size."""
-    outs = [o for o in umbriel_outputs() if o.get("enabled", True) and _size(o.get("logical_size"))]
-    pick = next((o for o in outs if o.get("name") == cfg.monitor_name), None)
-    pick = pick or next((o for o in outs if o.get("focused")), None) or (outs[0] if outs else None)
-    if pick:
-        w, h = _size(pick["logical_size"])
-        if w > 0 and h > 0:
-            return pick.get("name"), w, h
-    return (cfg.monitor_name, *cfg.monitor_size)
+def machine_bars() -> list[str]:
+    """The bars this machine shows: bar.order from Noctalia's Settings GUI if
+    changed there, else from its config files (Nix's), not penumbra's own."""
+    gui = read_toml(NOCTALIA_SETTINGS).get("bar", {})
+    if "order" in gui:
+        return list(gui["order"])
+    merged: dict = {}
+    for p in sorted(NOCTALIA_DIR.glob("*.toml")):
+        if p != NOCTALIA_OUT:
+            merged = deep_merge(merged, read_toml(p))
+    bar = merged.get("bar", {})
+    return list(bar.get("order") or [k for k, v in bar.items() if isinstance(v, dict)])
 
 
-def render_widgets(cfg: Config, cid: str | None) -> dict:
-    if not cid:
-        return {"desktop_widgets": {"enabled": False}}
-    data, _ = load_component(cfg, "widgets", cid)
-    name, w, h = widget_output(cfg)
-    s = min(w / REF_W, h / REF_H)
-    order, table = [], {}
-    for i, wd in enumerate(data.get("widget", [])):
-        wid = wd.get("id") or f"{wd['type']}_{i}"
-        out = {"type": wd["type"],
-               "cx": round(float(wd.get("x", 0.5)) * w, 1),
-               "cy": round(float(wd.get("y", 0.5)) * h, 1),
-               "box_width": round(float(wd.get("width", 300)) * s, 1),
-               "box_height": round(float(wd.get("height", 200)) * s, 1),
-               "placement_width": w,
-               "placement_height": h,
-               "rotation": float(wd.get("rotation", 0.0))}
-        if name:
-            out["output"] = name
-        for k, v in wd.items():  # pass through anything else Noctalia knows
-            if k not in ("id", "type", "x", "y", "width", "height", "rotation"):
-                out[k] = v
-        order.append(wid)
-        table[wid] = out
-    return {"desktop_widgets": {"enabled": True, "schema_version": WIDGET_SCHEMA,
-                                "widget_order": order, "widget": table}}
+def without_machine_noctalia(data: dict, what: str) -> dict:
+    """Noctalia settings from a theme, minus everything a machine owns."""
+    out = without(data, NOCTALIA_MACHINE_TABLES, what)
+    if isinstance(out.get("dock"), dict):
+        out["dock"] = without(out["dock"], DOCK_MACHINE_KEYS, f"{what} dock")
+    if isinstance(out.get("bar"), dict):
+        bar = without(out["bar"], BAR_MACHINE_KEYS, f"{what} bar")
+        for k, v in bar.items():
+            if isinstance(v, dict):
+                bar[k] = without(v, BAR_MACHINE_KEYS, f"{what} bar.{k}")
+        out["bar"] = bar
+    return out
 
 
 def take_apps(data: dict, apps: dict) -> dict:
@@ -537,20 +543,6 @@ def take_apps(data: dict, apps: dict) -> dict:
         if t in data:
             apps[t] = deep_merge(apps.get(t, {}), data.pop(t))
     return data
-
-
-def add_bar_button(noct: dict) -> None:
-    """Put the picker button on the first bar, unless the bars file placed it."""
-    bars = noct.get("bar", {})
-    order = bars.get("order", [])
-    sections = ("start", "center", "end")
-    if not order or any(PICKER_WIDGET in bars.get(b, {}).get(sec, []) for b in order for sec in sections):
-        return
-    bar = bars.setdefault(order[0], {})
-    end = list(bar.get("end", []))
-    at = end.index("control-center") if "control-center" in end else 0
-    end.insert(at, PICKER_WIDGET)
-    bar["end"] = end
 
 
 def render_frame(cfg: Config, cid: str | None, extra: dict, apps: dict) -> dict:
@@ -562,7 +554,8 @@ def render_frame(cfg: Config, cid: str | None, extra: dict, apps: dict) -> dict:
         for section in (inc, inc.get("optional", {})):
             if isinstance(section, dict) and "files" in section:
                 section["files"] = [resolve_include(cfg, f, path.parent) for f in section["files"]]
-    return deep_merge(data, extra)
+        data = without(data, UMBRIEL_MACHINE_TABLES, f"frame '{cid}'")
+    return deep_merge(data, without(extra, UMBRIEL_MACHINE_TABLES, "theme [umbriel]"))
 
 
 def resolve_include(cfg: Config, f: str, base: Path) -> str:
@@ -585,18 +578,21 @@ def render(cfg: Config, sel: dict, period: str) -> tuple[dict, dict, str | None,
         font, _ = load_component(cfg, "font", sel["font"])
         take_apps(font, apps)
     if sel["bars"]:
+        # Styles this machine's own bars and dock; which exist is its business.
         bars, _ = load_component(cfg, "bars", sel["bars"])
-        noct = deep_merge(noct, take_apps(bars, apps))
-    else:  # no bar at all (Noctalia would otherwise show its default one)
-        noct = deep_merge(noct, {"bar": {"order": []}})
-    if cfg.bar_button:
-        add_bar_button(noct)
-    noct = deep_merge(noct, render_widgets(cfg, sel["widgets"]))
+        take_apps(bars, apps)
+        what = f"bars '{sel['bars']}'"
+        style, names = bar_style(bars, what), machine_bars()
+        if style and names:
+            noct = deep_merge(noct, {"bar": {n: style for n in names}})
+        dock = without(bars.get("dock", {}), DOCK_MACHINE_KEYS, f"{what} dock")
+        if dock:
+            noct = deep_merge(noct, {"dock": dock})
     noct = deep_merge(noct, font)
     wall = resolve_wallpaper(cfg, sel["wallpaper"], period) if sel["wallpaper"] else None
     if wall:
         noct = deep_merge(noct, {"wallpaper": {"default": {"path": wall}}})
-    noct = deep_merge(noct, sel["noctalia"])
+    noct = deep_merge(noct, without_machine_noctalia(sel["noctalia"], "theme [noctalia]"))
     for t in APP_TABLES:
         apps[t] = deep_merge(apps[t], sel.get(t, {}))
     apps["luciole"] = deep_merge(apps["luciole"], read_toml(LUCIOLE_USER))
@@ -668,17 +664,23 @@ def clean_noctalia_settings(keep_wallpaper: bool = False) -> bool:
     if not data:
         return False
     changed = False
+    # The look keys of the dock and of every bar (not their layout).
+    looks = [(data, "dock", DOCK_MACHINE_KEYS)]
+    if isinstance(data.get("bar"), dict):
+        looks += [(data["bar"], k, BAR_MACHINE_KEYS) for k, v in data["bar"].items() if isinstance(v, dict)]
+    for parent, table, machine in looks:
+        if not isinstance(parent.get(table), dict):
+            continue
+        keep = {k: v for k, v in parent[table].items() if k in machine or isinstance(v, dict)}
+        if keep != parent[table]:
+            changed = True
+            parent[table] = keep
+        if not parent[table]:
+            del parent[table]
+    if data.get("bar") == {}:
+        del data["bar"]
     for table, keys in NOCTALIA_OWNED.items():
         if table not in data:
-            continue
-        if keys is None:
-            keep = {k: v for k, v in data[table].items() if k in NOCTALIA_KEEP.get(table, ())}
-            if keep != data[table]:
-                changed = True
-            if keep:
-                data[table] = keep
-            else:
-                del data[table]
             continue
         for k in keys:
             if k in data[table]:
@@ -701,6 +703,19 @@ def set_wallpaper_live(path: str) -> None:
         run(["noctalia", "msg", "wallpaper-set", path], timeout=5)
 
 
+def hand_over_widgets() -> None:
+    """Older versions wrote the desktop widgets into penumbra.toml. Give them to
+    Noctalia's own settings once, so they stay where they are and its edit
+    mode (Mod+Shift+D) keeps what is changed there."""
+    old = read_toml(NOCTALIA_OUT).get("desktop_widgets")
+    data = read_toml(NOCTALIA_SETTINGS)
+    if not old or "desktop_widgets" in data:
+        return
+    data["desktop_widgets"] = old
+    write_atomic(NOCTALIA_SETTINGS, tomli_w.dumps(data))
+    log("desktop widgets handed over to Noctalia's settings (edit them with its edit mode)")
+
+
 def apply_selection(cfg: Config, state: dict, *, check: bool = True) -> dict:
     sel = selection(cfg, state)
     period = current_period(cfg)
@@ -709,6 +724,7 @@ def apply_selection(cfg: Config, state: dict, *, check: bool = True) -> dict:
         errors = validate_rendered(noct, umb, apps)
         if errors:
             raise PenumbraError("generated config is invalid, nothing changed:\n" + "\n".join(errors))
+    hand_over_widgets()
     clean_noctalia_settings()
     write_atomic(NOCTALIA_OUT, header("noctalia") + tomli_w.dumps(noct))
     write_atomic(UMBRIEL_OUT, header("umbriel") + tomli_w.dumps(umb))
@@ -749,14 +765,19 @@ def cmd_set(cfg: Config, args) -> None:
         if kind_missing(cfg, kind, value):
             raise PenumbraError(f"no {kind} named '{value}'. Try `penumbra list {PLURAL[kind]}`.")
     state = load_state()
-    state.setdefault("overrides", {})[kind] = "" if value == "none" else value
+    if kind == "frame":  # the machine's choice: kept across theme changes
+        state["frame"] = "" if value == "none" else value
+    else:
+        state.setdefault("overrides", {})[kind] = "" if value == "none" else value
     apply_selection(cfg, state, check=not args.no_check)
     log(f"{kind} set to '{value}'")
 
 
 def cmd_reset(cfg: Config, args) -> None:
     state = load_state()
-    if args.component:
+    if args.component == "frame":  # back to the frame set in Nix
+        state.pop("frame", None)
+    elif args.component:
         state.get("overrides", {}).pop(args.component, None)
     else:
         state["overrides"] = {}
@@ -847,7 +868,7 @@ def cmd_update(cfg: Config, args) -> None:
 
 
 LIST_KINDS = {"themes": "theme", "palettes": "palette", "frames": "frame", "wallpapers": "wallpaper",
-              "widgets": "widgets", "bars": "bars", "fonts": "font"}
+              "bars": "bars", "fonts": "font"}
 
 
 def source_items(cfg: Config) -> list[dict]:
@@ -894,6 +915,7 @@ def current_info(cfg: Config, state: dict) -> dict:
     return {"theme": sel["theme"], "source": sel["source"], "mode": sel["mode"],
             **{c: sel[c] for c in COMPONENTS},
             "overridden": sorted(state.get("overrides", {})),
+            "frame_changed": "frame" in state,  # by `set frame`, over the Nix one
             "period": current_period(cfg),
             "wallpaper_file": state.get("last_wallpaper", "")}
 
@@ -954,9 +976,12 @@ def cmd_sun(cfg: Config, args) -> None:
 
 def cmd_validate(cfg: Config, args) -> None:
     """Check every theme renders; run the real validators where installed."""
-    problems = []
+    problems, notes = [], []
     for t in list_ids(cfg, "theme"):
         try:
+            theme = component_meta(cfg, "theme", t)
+            notes += [f"theme {t}: '{k}' is no longer part of a theme (the machine picks it)"
+                      for k in RETIRED_THEME_KEYS if k in theme]
             sel = selection(cfg, {"theme": t})
             for c in COMPONENTS:
                 v = sel[c]
@@ -967,12 +992,14 @@ def cmd_validate(cfg: Config, args) -> None:
                 problems.append(f"theme {t}: {e}")
         except PenumbraError as e:
             problems.append(f"theme {t}: {e}")
-    for c in ("frame", "bars", "widgets", "font"):
+    for c in ("frame", "bars", "font"):
         for i in list_ids(cfg, c):
             try:
                 load_component(cfg, c, i)
             except PenumbraError as e:
                 problems.append(f"{c} {i}: {e}")
+    if notes:
+        print("\n".join(notes))
     if problems:
         print("\n".join(problems))
         sys.exit(1)
@@ -986,51 +1013,26 @@ def kind_missing(cfg: Config, kind: str, cid: str) -> bool:
 
 
 def cmd_capture(cfg: Config, args) -> None:
-    """Save the live widget layout, or the whole current selection, as a new component."""
+    """Save the current selection (with any `set` changes) as a new theme."""
     target = cfg.source(args.to or cfg.capture_to)
     if not target.writable:
         raise PenumbraError(f"source '{target.name}' is read-only ({target.path}); "
                             "capture into 'local' or a git checkout")
-    base = target.path
     state = load_state()
-    if args.what == "widgets":
-        dw = deep_merge(read_toml(NOCTALIA_OUT).get("desktop_widgets", {}),
-                        read_toml(NOCTALIA_SETTINGS).get("desktop_widgets", {}))
-        _, w, h = widget_output(cfg)
-        s = min(w / REF_W, h / REF_H)
-        widgets = []
-        table = dw.get("widget", {})
-        for wid in dw.get("widget_order", list(table)):
-            wd = table.get(wid)
-            if not wd:
-                continue
-            out = {"id": wid, "type": wd["type"],
-                   "x": round(wd.get("cx", w / 2) / w, 4), "y": round(wd.get("cy", h / 2) / h, 4),
-                   "width": round(wd.get("box_width", 300) / s), "height": round(wd.get("box_height", 200) / s)}
-            for k, v in wd.items():
-                if k not in ("type", "cx", "cy", "box_width", "box_height", "output",
-                             "placement_width", "placement_height"):
-                    out[k] = v
-            widgets.append(out)
-        path = base / "widgets" / f"{args.name}.toml"
-        write_atomic(path, tomli_w.dumps({"penumbra": {"name": args.name}, "widget": widgets}))
-        state.setdefault("overrides", {})["widgets"] = args.name
-        apply_selection(cfg, state)
-    elif args.what == "theme":
-        sel = selection(cfg, state)
-        theme = {"name": args.name, "mode": sel["mode"]}
-        theme.update({c: sel[c] for c in COMPONENTS if sel[c]})
-        if sel["noctalia"]:
-            theme["noctalia"] = sel["noctalia"]
-        for t in APP_TABLES:
-            if sel.get(t):
-                theme[t] = sel[t]
-        if sel["umbriel"]:
-            theme["umbriel"] = sel["umbriel"]
-        path = base / "themes" / f"{args.name}.toml"
-        write_atomic(path, tomli_w.dumps(theme))
-        state["theme"], state["overrides"] = args.name, {}
-        apply_selection(cfg, state)
+    sel = selection(cfg, state)
+    theme = {"name": args.name, "mode": sel["mode"]}
+    theme.update({c: sel[c] for c in THEME_COMPONENTS if sel[c]})
+    if sel["noctalia"]:
+        theme["noctalia"] = sel["noctalia"]
+    for t in APP_TABLES:
+        if sel.get(t):
+            theme[t] = sel[t]
+    if sel["umbriel"]:
+        theme["umbriel"] = sel["umbriel"]
+    path = target.path / "themes" / f"{args.name}.toml"
+    write_atomic(path, tomli_w.dumps(theme))
+    state["theme"], state["overrides"] = args.name, {}
+    apply_selection(cfg, state)
     log(f"saved {path}")
 
 
@@ -1038,11 +1040,11 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="penumbra", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    a = sub.add_parser("apply", help="switch to a theme (clears per-component changes)")
+    a = sub.add_parser("apply", help="switch to a theme (clears per-component changes, keeps the frame)")
     a.add_argument("theme")
     a.add_argument("--no-check", action="store_true", help="skip validating the generated config")
 
-    s = sub.add_parser("set", help="change one component of the current theme")
+    s = sub.add_parser("set", help="change one component of the current theme, or this machine's frame")
     s.add_argument("component", choices=(*COMPONENTS, "mode"))
     s.add_argument("id", help="component id, or 'none'")
     s.add_argument("--no-check", action="store_true")
@@ -1071,8 +1073,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("sun", help="show today's sunrise/sunset periods")
     sub.add_parser("validate", help="check every theme in the repo")
 
-    cap = sub.add_parser("capture", help="save the live setup as a new component")
-    cap.add_argument("what", choices=("widgets", "theme"))
+    cap = sub.add_parser("capture", help="save the current look as a new theme")
+    cap.add_argument("what", choices=("theme",))
     cap.add_argument("name")
     cap.add_argument("--to", metavar="SOURCE", help="source to save into (default: capture_to, else local)")
 

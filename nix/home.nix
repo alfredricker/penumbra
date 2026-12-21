@@ -29,14 +29,11 @@ let
         // lib.optionalAttrs (s.url != null) { inherit (s) url; }
       ) sourceList;
       capture_to = cfg.captureTo;
-      bar_button = cfg.picker.enable && cfg.picker.barButton;
       default_theme = cfg.defaultTheme;
+      inherit (cfg) frame;
       # Umbriel's sample effects (pulse borders, reveal, glow cursor...),
       # referenced from frames as @effects/<kind>/<name>/effect.toml.
       umbriel_effects = "${inputs.umbriel}/examples/effects";
-      monitor = lib.filterAttrs (_: v: v != null) {
-        inherit (cfg.monitor) name width height;
-      };
       sun = {
         window_minutes = cfg.sun.windowMinutes;
         offset_minutes = cfg.sun.offsetMinutes;
@@ -60,6 +57,16 @@ in
     inputs.umbriel.homeModules.default
     inputs.noctalia.homeModules.default
     ./base.nix
+    (lib.mkRemovedOptionModule [ "programs" "penumbra" "monitor" ] ''
+      Desktop widgets are no longer part of a theme: arrange them in
+      Noctalia's edit mode (Mod+Shift+D), which keeps them per output.
+    '')
+    (lib.mkRemovedOptionModule [ "programs" "penumbra" "picker" "barButton" ] ''
+      Themes no longer decide what is in a bar. Put the picker's
+      "penumbra/picker:button" in your own bar's widgets
+      (programs.noctalia.settings.bar.<name>.end), or open the picker with
+      `noctalia msg panel-toggle penumbra/picker:panel`.
+    '')
   ];
 
   options.programs.penumbra = {
@@ -77,6 +84,18 @@ in
       default = null;
       example = "noctalia";
       description = "Theme used until one is picked, and when the picked one disappears from the repo.";
+    };
+
+    frame = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "mac";
+      description = ''
+        This machine's window look (a frames/<id>.toml from a source): borders,
+        title bars, shadows, animations. It stays the same whichever theme is
+        applied. `penumbra set frame <id>` (or the picker's Windows row)
+        changes it until `penumbra reset frame`. Null: Umbriel's own look.
+      '';
     };
 
     sources = lib.mkOption {
@@ -151,25 +170,6 @@ in
       '';
     };
 
-    monitor = {
-      name = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "DP-1";
-        description = "Output desktop widgets go on. Null picks the focused one. List outputs with `umbriel outputs`.";
-      };
-      width = lib.mkOption {
-        type = lib.types.int;
-        default = 1920;
-        description = "Logical width of that output, used only when Umbriel can't be asked.";
-      };
-      height = lib.mkOption {
-        type = lib.types.int;
-        default = 1080;
-        description = "Logical height of that output, used only when Umbriel can't be asked.";
-      };
-    };
-
     sun = {
       windowMinutes = lib.mkOption {
         type = lib.types.ints.positive;
@@ -208,15 +208,6 @@ in
           The theme picker: a Noctalia panel for switching themes and
           changing pieces. Open it from the bar button or with
           `noctalia msg panel-toggle penumbra/picker:panel`.
-        '';
-      };
-      barButton = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = ''
-          Put the picker's button on the first bar of every theme (before the
-          control center). Off: place `penumbra/picker:button` in a bars file
-          yourself, or use only a keybind.
         '';
       };
     };
@@ -283,6 +274,9 @@ in
         X-Restart-Triggers = [
           engineConfig
           lucioleSettings
+          # The theme styles whichever bars this machine has: re-render when
+          # they change.
+          (builtins.toJSON (config.programs.noctalia.settings.bar or { }))
         ];
       };
       Service = {

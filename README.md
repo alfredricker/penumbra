@@ -5,7 +5,9 @@ Penumbra is a runtime theme switcher for [Umbriel](https://github.com/noctalia-d
 Instead of hardcoding your desktop look into Nix and rebuilding every time you want a change, Penumbra splits your setup in two:
 
 - **This flake** provides the engine: the `penumbra` CLI, a Noctalia theme-picker plugin, and NixOS / Home Manager modules that wire Umbriel, Noctalia, the login greeter, and app recoloring together.
-- **Theme sources** (like [brittfred-themes](https://github.com/alfredricker/brittfred-themes)) hold only data—themes, color palettes, window frames, bars, desktop widgets, fonts, and wallpapers. Penumbra reads them at runtime, so sharing updates across machines is just a `git push`.
+- **Theme sources** (like [brittfred-themes](https://github.com/alfredricker/brittfred-themes)) hold only data—themes, color palettes, window frames, bar and dock styles, fonts, and wallpapers. Penumbra reads them at runtime, so sharing updates across machines is just a `git push`.
+
+A **theme is only a look**: colors, light/dark, wallpaper, font, and how the bars and dock look. Everything about how a machine *works* stays with that machine and never changes with the theme: its window frame (`programs.penumbra.frame`), whether windows tile, scroll or float (Umbriel's `layout`), which bars exist and what is on them, whether the dock shows or hides, and its desktop widgets (Noctalia's edit mode). Two people can share every theme and still keep their own desktop.
 
 ---
 
@@ -28,15 +30,16 @@ Everything Penumbra does—including the Noctalia GUI picker—runs through the 
 ```bash
 # List installed themes (or a specific component type)
 penumbra list
-penumbra list themes|palettes|frames|wallpapers|widgets|bars|fonts|sources|all [--json]
+penumbra list themes|palettes|frames|wallpapers|bars|fonts|sources|all [--json]
 
-# Switch to a theme (clears any per-component overrides)
+# Switch to a theme (clears any per-component overrides; keeps the frame)
 penumbra apply <theme> [--no-check]
 
-# Override a single piece of the current theme
+# Override a single piece of the current theme, or this machine's frame
 penumbra set <component> <id|none> [--no-check]
 
 # Revert one override, or all overrides back to the theme's defaults
+# (`reset frame` goes back to the frame set in Nix)
 penumbra reset [component]
 
 # Show the active theme, overrides, sun period, and wallpaper file
@@ -44,20 +47,19 @@ penumbra current [--json]
 ```
 
 **Components you can pass to `set` and `reset`:**
-`palette`, `frame`, `wallpaper`, `widgets`, `bars`, `font`, and `mode` (`dark`, `light`, or `auto`).
+`palette`, `wallpaper`, `bars`, `font`, and `mode` (`dark`, `light`, or `auto`) change the current theme until the next `apply`. `frame` is the machine's window style: `set frame` keeps it across theme changes.
 
 **Examples:**
 
 ```bash
 penumbra apply cupertino
 penumbra set mode auto                      # follow sunrise/sunset
-penumbra set frame glass                    # swap just the Umbriel window style
+penumbra set frame glass                    # this machine's window style, for every theme
 penumbra set palette builtin:Catppuccin     # use a Noctalia built-in palette
 penumbra set palette wallpaper:m3-content   # generate colors from the wallpaper
 penumbra set wallpaper color:#1e1e2e        # solid color background
-penumbra set bars none                      # hide the bar completely
-penumbra set widgets none                   # hide desktop widgets
-penumbra reset frame                        # go back to the theme's frame
+penumbra set bars none                      # Noctalia's plain bar and dock style
+penumbra reset frame                        # back to programs.penumbra.frame
 penumbra reset                              # undo all overrides
 ```
 
@@ -65,12 +67,9 @@ penumbra reset                              # undo all overrides
 
 ### Saving Live Tweaks (`capture`)
 
-You can mix and match components or arrange desktop widgets visually in Noctalia, then save the result as a reusable file:
+You can mix and match components, then save the result as a reusable theme:
 
 ```bash
-# Save your current desktop widget layout (arranged with Mod+Shift+D)
-penumbra capture widgets <name> [--to SOURCE]
-
 # Save your current theme + all overrides as a new theme
 penumbra capture theme <name> [--to SOURCE]
 ```
@@ -108,11 +107,10 @@ A theme source is just a folder (a git repo, a Nix flake input, or a local direc
 
 ```text
 penumbra.toml         # Optional: display name and description for this source
-themes/<id>.toml      # Full themes combining one choice per component
+themes/<id>.toml      # Themes: a palette, wallpaper, bar style, font and mode
 palettes/<id>.json    # Noctalia color palettes (palette format v2)
-frames/<id>.toml      # Umbriel window appearance, blur, animations, shaders
-bars/<id>.toml        # Noctalia bar and dock layout
-widgets/<id>.toml     # Desktop widget layouts
+frames/<id>.toml      # Umbriel window styles a machine can pick (programs.penumbra.frame)
+bars/<id>.toml        # How the bars and dock look
 fonts/<id>.toml       # Shell (and optional GTK) font settings
 walls/                # Wallpapers at any folder depth
 ```
@@ -134,30 +132,30 @@ When you configure more than one source, Penumbra resolves plain IDs in this ord
 2. The source that owns the currently active theme
 3. All other sources, ordered by `priority` (lower number wins)
 
-Because a theme's own source is checked before other repos, `frame = "glass"` inside a theme file will pick that repo's `glass` frame even if another repo also has one. To explicitly reference a component from a specific source, prefix it with `<source>:<id>` (e.g., `frame = "brittfred:glass"` or `penumbra set frame brittfred:glass`).
+Because a theme's own source is checked before other repos, `bars = "floating"` inside a theme file will pick that repo's `floating` even if another repo also has one. To explicitly reference a component from a specific source, prefix it with `<source>:<id>` (e.g., `bars = "brittfred:floating"` or `penumbra set frame brittfred:glass`).
 
 ### 1. Theme Files (`themes/<id>.toml`)
 
-A theme picks one component of each kind. All component keys are optional, and leaving `widgets`, `bars`, or `font` empty (`""`) turns them off or falls back to the system default.
+A theme picks one component of each kind. All component keys are optional; leaving `bars` or `font` empty (`""`) falls back to Noctalia's own style or the system font.
 
 ```toml
 name = "Cupertino"
-description = "Clean light desktop with rounded windows and a bottom dock."
+description = "Plum colors, a slim menu bar and a magnifying dock."
 mode = "light"                        # "dark" | "light" | "auto" (follows sun)
 palette = "plum"                      # See Palettes below
-frame = "mac"                         # frames/mac.toml
 wallpaper = "anime/boats"             # walls/anime/boats.* or _day/_evening/_night set
-widgets = "corner"                    # widgets/corner.toml (or "" for none)
-bars = "menubar-dock"                 # bars/menubar-dock.toml (or "" for no bar)
+bars = "menubar-dock"                 # bars/menubar-dock.toml (or "" for Noctalia's style)
 font = "inter"                        # fonts/inter.toml (or omit for system font)
 
 # Optional: raw Noctalia or Umbriel settings merged last
-[umbriel.layout]
-gap = 12
+[umbriel.appearance]
+corner_radius = 12
 
 [noctalia.shell]
 # any extra Noctalia config keys
 ```
+
+A theme can't change how a machine works. penumbra drops (and logs) these wherever they appear in theme data—`[umbriel]`, `[noctalia]` or a bars file: Umbriel's `[layout]`; Noctalia's `[desktop_widgets]`; a bar's `order`, `position`, `start`/`center`/`end`, `enabled`, hiding and space reservation; and the dock's `enabled`, `position`, `auto_hide`/`smart_auto_hide`, `reserve_space`, `show_running`, `launcher_position` and `pinned`. Older themes' `frame` and `widgets` keys are ignored (`penumbra validate` points them out).
 
 ### 2. Palettes (`palettes/<id>.json`)
 
@@ -172,7 +170,7 @@ In a theme or `penumbra set palette`, you can use four kinds of palette values:
 
 ### 3. Frames (`frames/<id>.toml`)
 
-Frames control Umbriel's window look: `[appearance]` (borders, corner radius, title bars, shadows, blur), `[colors]`, `[animation]`, `[effects]`, and `[[window_rule]]`. See the [Umbriel documentation](https://docs.noctalia.dev/umbriel/) for all options.
+A frame is a window style a machine picks, whatever the theme: `programs.penumbra.frame = "mac";` in Nix, or `penumbra set frame <id>` (the picker's Windows row), which lasts until `penumbra reset frame`. Frames control Umbriel's window look: `[appearance]` (borders, corner radius, title bars, shadows, blur), `[colors]`, `[animation]`, `[effects]`, and `[[window_rule]]`. See the [Umbriel documentation](https://docs.noctalia.dev/umbriel/) for all options.
 
 Add an optional `[penumbra]` table for metadata (stripped before handing the file to Umbriel):
 
@@ -199,33 +197,44 @@ border = "pulse"
 
 Built-in `@effects/` samples: `animation/{reveal,squash,workspace_wipe}`, `border/{audio,pulse}`, `cursor/{glow,trail,trail-path}`, `screen/vignette`, `window/scanlines`.
 
-### 4. Bars (`bars/<id>.toml`)
+### 4. Bar Styles (`bars/<id>.toml`)
 
-Bars contain Noctalia's `[bar]`, `[bar.<name>]`, and `[dock]` tables (see Noctalia's [bar](https://docs.noctalia.dev/noctalia/bar/) and [dock](https://docs.noctalia.dev/noctalia/dock/) docs), plus an optional `[penumbra]` metadata table.
-
-Leave `dock.pinned` out of bar files—pinned apps are personal preferences and belong in your Nix config (`programs.noctalia.settings.dock.pinned`) or pinned directly in the dock.
-
-### 5. Widgets (`widgets/<id>.toml`)
-
-Desktop widgets are stored with screen-relative coordinates so the same layout scales cleanly across different monitor resolutions and aspect ratios:
+A bars file styles a machine's bars and dock; it doesn't decide which exist or what is on them. Its `[bar]` table holds look keys (thickness, corners, margins, opacity, blur, shadow, padding, widget spacing, capsules...), applied to every bar the machine has (its `bar.order`). Its `[dock]` table holds the dock's look (icon size, corners, opacity, blur, magnification, dots...). See Noctalia's [bar](https://docs.noctalia.dev/noctalia/bar/) and [dock](https://docs.noctalia.dev/noctalia/dock/) docs.
 
 ```toml
 [penumbra]
-name = "Corner"
-description = "Minimal digital clock in the top-right corner."
+name = "Menu bar + dock"
+description = "A slim, flat, translucent menu bar and a magnifying dock."
 
-[[widget]]
-id = "clock"                # Unique ID within this layout
-type = "clock"              # clock, weather, media_player, sysmon, calendar, ...
-x = 0.84                    # Center X as a fraction of screen width (0.0 - 1.0)
-y = 0.20                    # Center Y as a fraction of screen height (0.0 - 1.0)
-width = 420                 # Logical width on a 1920x1080 screen (auto-scaled)
-height = 150                # Logical height on a 1920x1080 screen (auto-scaled)
-rotation = 0.0
-settings = { clock_style = "digital", format = "{:%I:%M}" }
+[bar]
+thickness = 28
+radius = 0
+background_opacity = 0.75
+compositor_blur = true
+
+[dock]
+icon_size = 48
+magnification = true
 ```
 
-The easiest way to author a widget file is visually: press `Mod+Shift+D` to arrange widgets in Noctalia's editor, then run `penumbra capture widgets my-layout`. See [Noctalia's desktop widget docs](https://docs.noctalia.dev/noctalia/desktop/widgets/) for widget types and settings.
+The machine sets the rest in Nix (or Noctalia's Settings GUI):
+
+```nix
+programs.noctalia.settings = {
+  bar.order = [ "main" ];
+  bar.main = {
+    position = "top";
+    start = [ "launcher" "workspaces" ];
+    center = [ "clock" ];
+    end = [ "tray" "penumbra/picker:button" "control-center" ];
+  };
+  dock = { enabled = true; smart_auto_hide = false; pinned = [ "firefox" ]; };
+};
+```
+
+### 5. Desktop Widgets
+
+Desktop widgets belong to each machine, not to a theme: arrange them with Noctalia's edit mode (`Mod+Shift+D`), which saves them in its own settings, and no theme change touches them. (Machines upgrading from a penumbra that put widgets in themes keep their current widgets: they're handed over to Noctalia's settings once.)
 
 ### 6. Fonts (`fonts/<id>.toml`)
 
@@ -295,12 +304,11 @@ It renders every theme across all sources and validates the output with `noctali
 Penumbra ships with a built-in Noctalia plugin (`penumbra/picker`), enabled by default:
 
 - **Themes tab:** Shows a two-column grid of theme cards with wallpaper/color previews and descriptions. Click any card to switch immediately.
-- **Customize tab:** Lets you toggle `Dark` / `Light` / `Auto` mode and swap individual components (`Colors`, `Windows`, `Wallpaper`, `Font`, `Bar`, `Widgets`) via dropdowns. Each overridden piece gets an undo button, plus a **Reset all** button at the bottom.
+- **Customize tab:** Lets you toggle `Dark` / `Light` / `Auto` mode and swap the theme's pieces (`Colors`, `Wallpaper`, `Font`, `Bar style`) via dropdowns, plus this machine's `Windows` (frame), which stays across theme changes. Each changed piece gets an undo button, plus a **Reset all** button at the bottom for the theme's pieces.
 
 **Opening the picker:**
 
-- **Bar button:** By default (`picker.barButton = true`), Penumbra automatically inserts a palette button into the first bar of every theme (right before `control-center`). Hovering over it shows the active theme and any active overrides.
-- **Manual bar placement:** Set `picker.barButton = false` and add `"penumbra/picker:button"` to any bar section in your `bars/<id>.toml` file.
+- **Bar button:** add `"penumbra/picker:button"` to one of your bars' widget lists in Nix (`programs.noctalia.settings.bar.<name>.end`). Hovering over it shows the active theme and any active overrides.
 - **Keybind / IPC:** Bind a shortcut in Umbriel to open the picker or jump straight to a tab:
 
 ```bash
@@ -313,10 +321,10 @@ noctalia msg plugin penumbra/picker:panel all tab themes
 
 Noctalia's settings GUI saves changes to `~/.local/state/noctalia/settings.toml`, which takes precedence over config files. To keep GUI tweaks from getting stuck across theme switches:
 
-- When you run `penumbra apply` or `penumbra set`, Penumbra clears **theme-owned keys** from `settings.toml` (`theme` palette/mode, `bar`, `dock`, `desktop_widgets`, `shell.font_family`, and `wallpaper.default`) so the new theme applies cleanly.
-- Personal settings—such as **`dock.pinned`**, notification preferences, keybinds, and template settings—are never cleared.
+- When you run `penumbra apply` or `penumbra set`, Penumbra clears **theme-owned keys** from `settings.toml` (`theme` palette/mode, the look keys of the bars and dock, `shell.font_family`, and `wallpaper.default`) so the new theme applies cleanly.
+- Machine settings—which bars exist and their widgets, where bars and the dock sit, hiding, **`dock.pinned`**, desktop widgets, notification preferences, keybinds, and template settings—are never cleared.
 - **Hand-picked wallpapers:** If you pick a wallpaper manually inside Noctalia, the background sun timer (`penumbra tick`) detects it and leaves it alone until you switch themes or run `penumbra tick --force`.
-- **Desktop widgets:** Tweak widgets live with `Mod+Shift+D`, then run `penumbra capture widgets <name>` before switching themes so your layout is saved.
+- **Desktop widgets:** Arrange them with `Mod+Shift+D`; they stay as they are when themes change.
 
 ### App Recoloring (Noctalia Templates)
 
@@ -381,6 +389,7 @@ Installs the `penumbra` CLI, configures Umbriel and Noctalia to load Penumbra's 
   programs.penumbra = {
     enable = true;
     defaultTheme = "cupertino";
+    frame = "mac";       # This machine's window style, whatever the theme
 
     sources = {
       # Cloned to ~/.local/share/penumbra/sources/mine and pulled hourly
@@ -399,22 +408,12 @@ Installs the `penumbra` CLI, configures Umbriel and Noctalia to load Penumbra's 
 
     captureTo = "local"; # Or a writable source name like "mine"
 
-    picker = {
-      enable = true;     # Install and enable the Noctalia picker plugin
-      barButton = true;  # Auto-add picker button to the first bar
-    };
+    picker.enable = true; # Install and enable the Noctalia picker plugin
 
     extraTemplates = [ "ghostty" ];
 
     # Personal Luciole preferences (merged on top of any theme's [luciole] table)
     luciole.settings.browser.background_opacity = 0.88;
-
-    # Optional: pin which monitor desktop widgets are placed on
-    monitor = {
-      name = null;       # null = focused output (run `umbriel outputs` to list)
-      width = 1920;      # Fallback logical size if Umbriel isn't running
-      height = 1080;
-    };
 
     # Optional: tune sunrise/sunset wallpaper switching
     sun = {
@@ -437,13 +436,13 @@ Penumbra renders your active selection into two files that Umbriel and Noctalia 
 | File | Written by | Precedence |
 | --- | --- | --- |
 | `~/.config/umbriel/config.toml` | Home Manager (`programs.umbriel.settings`) | **Highest** (Umbriel applies main config last) |
-| `~/.config/umbriel/penumbra.toml` | Penumbra (active `frame` + theme `[umbriel]`) | Overrides `noctalia.toml` |
+| `~/.config/umbriel/penumbra.toml` | Penumbra (the machine's `frame` + theme `[umbriel]`) | Overrides `noctalia.toml` |
 | `~/.config/umbriel/noctalia.toml` | Noctalia's `umbriel` color template | Base Umbriel colors |
 | `~/.local/state/noctalia/settings.toml` | Noctalia's settings GUI | **Highest** (Penumbra clears theme-owned keys on apply) |
-| `~/.config/noctalia/penumbra.toml` | Penumbra (palette, bar, dock, widgets, font, wallpaper) | Overrides `config.toml` |
+| `~/.config/noctalia/penumbra.toml` | Penumbra (palette, bar and dock look, font, wallpaper) | Overrides `config.toml` |
 | `~/.config/noctalia/config.toml` | Home Manager (`programs.noctalia.settings`) | Base Noctalia settings |
 
-Because Umbriel evaluates `~/.config/umbriel/config.toml` **last**, keep theme-owned settings (`appearance.*`, `colors.*`, `animation.*`, `effects.*`) out of `programs.umbriel.settings`—otherwise your Nix config will override every frame. Put keybinds, layout defaults, and personal preferences in Nix, and let frames control the look.
+Because Umbriel evaluates `~/.config/umbriel/config.toml` **last**, keep theme-owned settings (`appearance.*`, `colors.*`, `animation.*`, `effects.*`) out of `programs.umbriel.settings`—otherwise your Nix config will override every frame. Put keybinds, layout (tiling/scrolling/floating), bar contents, dock behaviour and personal preferences in Nix, and let the frame and theme control the look.
 
 ### Background Services
 

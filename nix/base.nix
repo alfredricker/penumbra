@@ -5,12 +5,18 @@
 # in programs.umbriel.settings / programs.noctalia.settings, or in a shared
 # module next to your themes.
 #
-# Keys a theme controls must stay out of the Nix-managed configs: Umbriel
-# applies its main config.toml last, so anything set there would beat the
-# theme. Theme-owned:
-#   Umbriel   appearance.*, colors.*, animation.*, effects.*  (frames/)
-#   Noctalia  theme palette/mode, bar.*, dock.*, desktop_widgets.*,
-#             wallpaper.default, shell.font_family  (bars/, widgets/, fonts/)
+# Keys penumbra renders must stay out of the Nix-managed configs: Umbriel
+# applies its main config.toml last, so anything set there would beat it.
+# Rendered by penumbra:
+#   Umbriel   appearance.*, colors.*, animation.*, effects.*  (the frame,
+#             programs.penumbra.frame)
+#   Noctalia  theme palette/mode, wallpaper.default, shell.font_family, and
+#             the look of the bars and dock (bars/, fonts/)
+# Yours, never a theme's: Umbriel's layout (tiling/scrolling/floating);
+# Noctalia's bar.order and each bar's position and widgets
+# (bar.<name>.start/center/end), whether the dock shows and hides (dock.enabled,
+# auto_hide, smart_auto_hide, position, reserve_space, show_running, pinned),
+# and desktop widgets (arranged in Noctalia's edit mode, Mod+Shift+D).
 { config, lib, ... }:
 let
   cfg = config.programs.penumbra;

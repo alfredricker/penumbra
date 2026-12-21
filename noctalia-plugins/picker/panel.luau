@@ -3,13 +3,13 @@
 --   list <kind> --json, current --json, apply <theme>, set <component> <ref>, reset
 
 local COMPONENTS = {
-  -- list kind, component name (current/set), label, can be turned off
+  -- list kind, component name (current/set), label, can be turned off.
+  -- `machine`: this computer's choice, kept when the theme changes.
   { list = "palettes", key = "palette", label = "Colors" },
-  { list = "frames", key = "frame", label = "Windows" },
   { list = "wallpapers", key = "wallpaper", label = "Wallpaper" },
   { list = "fonts", key = "font", label = "Font", none = "System font" },
-  { list = "bars", key = "bars", label = "Bar", none = "No bar" },
-  { list = "widgets", key = "widgets", label = "Widgets", none = "No widgets" },
+  { list = "bars", key = "bars", label = "Bar style", none = "Plain" },
+  { list = "frames", key = "frame", label = "Windows", none = "Plain", machine = true },
 }
 local MODES = { { label = "Dark", value = "dark" }, { label = "Light", value = "light" }, { label = "Auto", value = "auto" } }
 local TABS = { "Themes", "Customize" }
@@ -267,7 +267,7 @@ local function componentRow(c)
     table.insert(refs, 1, cur)
     selected = 0
   end
-  local changed = false
+  local changed = c.machine and current.frame_changed == true
   for _, k in ipairs(current.overridden or {}) do
     if k == c.key then
       changed = true
@@ -294,7 +294,7 @@ local function componentRow(c)
       glyph = "arrow-back-up",
       variant = "ghost",
       controlSize = "sm",
-      tooltip = "Back to the theme's choice",
+      tooltip = c.machine and "Back to this computer's default" or "Back to the theme's choice",
       enabled = changed and not busy,
       onClick = function()
         run({ "reset", c.key })
@@ -326,7 +326,7 @@ local function customizeTab()
       ui.label({ text = "Changing", fontSize = 11, color = "on_surface_variant" }),
       ui.label({ text = themeName(), fontSize = 16, fontWeight = "bold", color = "on_surface" }),
       ui.label({
-        text = "Pieces picked here stay until you reset or switch theme.",
+        text = "Pieces picked here stay until you reset or switch theme; Windows stays for good.",
         fontSize = 11,
         maxLines = 2,
         color = "on_surface_variant",
